@@ -79,9 +79,18 @@ back to custom order. The sort is remembered per device; the folders are stored 
 - Brush and eraser with size, opacity, smoothing and pen pressure. Brush and eraser keep separate
   sizes, a pen's eraser tip always erases, and painting while a caption layer is active switches
   back to your last drawing layer.
+- Spray can (A): rough specks inside the nozzle. Each speck carries the opacity, so paint builds
+  up where specks overlap, and holding still keeps spraying. Size, opacity, density and smoothing.
+- Every slider has a number box next to it for typing an exact value. Some boxes go past the
+  slider's ends: brush size up to 2000, clip gain up to 1000%, track volume up to 400%.
 - Color picker, hex entry, palette, recent colors and an eyedropper (Alt+click while painting).
-- Fill bucket with tolerance, "sample all layers" and 1px grow to close line-art gaps.
-- Rectangle and lasso selection. Painting and filling stay inside the selection.
+- Fill bucket with its own opacity (repeated fills stack), tolerance, "sample all layers" and 1px
+  grow to close line-art gaps.
+- Rectangle and lasso selection. Painting and filling stay inside the selection. Drag the square
+  handles on a selection's box to resize what's selected (Shift keeps the shape), or the round
+  handle above it to rotate it (Shift snaps to 15°). Rot −90 / Rot +90 (Shift+R) turn the selection,
+  or the whole layer, by a quarter turn. Further resizes, rotations and moves redraw from the
+  original pixels, so it doesn't get blurrier or cut off at the canvas edge.
 - Move tool for the selection, or the whole layer when nothing is selected. Copy / cut / paste.
 - Ctrl+click or Shift+click layers in the layer list to select several. Ctrl+C then copies them
   merged (inside the selection, if any) and Ctrl+X clears them all in one undo step.
@@ -139,7 +148,7 @@ re-wraps to the new width and stays centered inside (*Auto size* fits the box to
 
 | Key | Action | Key | Action |
 | --- | --- | --- | --- |
-| B / E / G / I | Brush / Eraser / Fill / Eyedropper | Space | Play / stop |
+| B / A / E / G / I | Brush / Spray / Eraser / Fill / Eyedropper | Space | Play / stop |
 | M / L / V / T | Rect / Lasso / Move / Caption | ← → or , . | Previous / next frame |
 | [ / ] | Brush size | R | Record / stop |
 | Ctrl+Z / Ctrl+Y | Undo / redo | Ctrl+S | Save |
@@ -147,6 +156,7 @@ re-wraps to the new width and stays centered inside (*Auto size* fits the box to
 | Ctrl+C / X / V | Copy / cut / paste (incl. system clipboard) | Enter | Commit a move |
 | Ctrl+wheel | Zoom | Middle-drag or H | Pan |
 | Shift+H / Shift+V | Flip selection (or layer) horizontally / vertically | S | Split audio clip |
+| Shift+R | Rotate selection (or layer) 90° clockwise | | |
 
 ## Storage & git
 
@@ -168,5 +178,7 @@ app/js/editor.js Drawing, layers, frames, captions, playback
 app/js/audio.js  Mic recording, audio import, WAV encode/decode, playback, waveform editor
 app/js/tracks.js Multi-track audio view
 app/js/api.js    API client
-app/js/util.js   DOM helpers, modals, toasts
+app/js/util.js   DOM helpers, modals, toasts, slider + number box pairing
+app/privacy.html, app/terms.html, app/legal.css   Privacy policy and terms of service
+404.html         Not-found page (GitHub Pages serves it for missing paths; server.py does too)
 ```

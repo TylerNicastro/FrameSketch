@@ -162,6 +162,16 @@ body.dragging-rows, body.dragging-rows * { cursor: grabbing !important; user-sel
 .swatches button { aspect-ratio: 1; padding: 0; border-radius: 4px; border: 1px solid rgba(255,255,255,.12); }
 .opt { display: block; margin-bottom: 8px; }
 .opt output { float: right; color: var(--text); }
+/* number box next to a slider, for typing a custom value */
+.num-box { float: right; display: inline-flex; align-items: center; gap: 3px; color: var(--muted); font-size: 11px; }
+.num-box input[type=number], .slider-num input[type=number] { width: 58px; padding: 1px 4px; font-size: 12px; text-align: right; }
+.audio-controls .num-box { float: none; }
+.slider-num { display: flex; align-items: center; gap: 6px; }
+.slider-num input[type=range] { flex: 1; min-width: 0; }
+.grid2 .slider-num input[type=number] { width: 52px; flex: none; }
+.home-footer { text-align: center; }
+.home-footer a { color: var(--muted); }
+.home-footer a:hover { color: var(--text); }
 .opt.check { display: flex; }
 .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 8px; margin-top: 8px; }
 .grid2 label { display: flex; flex-direction: column; gap: 2px; font-size: 11px; }
@@ -221,7 +231,7 @@ button.ghost { background: none; border-color: transparent; padding: 3px 6px; }
   display: flex; margin: 0 10px 8px; border: 1px solid var(--line); border-radius: 8px;
   background: #121419; max-height: 176px; overflow-y: auto; overflow-x: hidden;
 }
-.track-heads { width: 200px; flex: none; border-right: 1px solid var(--line); }
+.track-heads { width: 244px; flex: none; border-right: 1px solid var(--line); }
 .track-heads .ruler-space { height: 18px; border-bottom: 1px solid var(--line); font-size: 10px; color: var(--muted); padding: 2px 8px; }
 .track-head {
   height: 34px; display: flex; align-items: center; gap: 4px; padding: 0 6px; cursor: pointer;
@@ -233,6 +243,7 @@ button.ghost { background: none; border-color: transparent; padding: 3px 6px; }
 .track-head button { padding: 1px 6px; font-size: 11px; }
 .track-head button.mute.on { background: #5a4a1a; border-color: #f0b429; color: #f0b429; }
 .track-head input[type=range] { width: 56px; flex: none; }
+.track-head input[type=number] { width: 44px; flex: none; padding: 1px 3px; font-size: 11px; text-align: right; }
 .track-scroll { flex: 1; min-width: 0; overflow-x: auto; overflow-y: hidden; }
 #tracksCanvas { display: block; }
 .quick-cap { display: inline-flex; align-items: center; gap: 6px; flex: 1 1 260px; max-width: 520px; color: var(--text); }
@@ -333,7 +344,7 @@ button, label, .item-list li, .layer-list li, .frame-card { touch-action: manipu
   .frame-card { width: 96px; }
   .quick-cap { flex: 0 0 240px; }
   .tracks-wrap { margin: 0 8px 6px; max-height: 140px; }
-  .track-heads { width: 128px; }
+  .track-heads { width: 168px; }
   .track-head input[type=range] { display: none; }
   .wave-wrap { margin: 0 8px 8px; height: 56px; }
   .status { display: none; }

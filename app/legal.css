@@ -1,0 +1,30 @@
+/* Shared look for the privacy policy and terms pages. */
+:root {
+  --bg: #16181d;
+  --panel: #1f2229;
+  --line: #343946;
+  --text: #e6e8ee;
+  --muted: #8b92a3;
+  --accent: #5b8cff;
+}
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0; background: var(--bg); color: var(--text);
+  font: 15px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  padding: 32px 16px calc(48px + env(safe-area-inset-bottom));
+}
+main { max-width: 720px; margin: 0 auto; }
+a { color: var(--accent); }
+.back { display: inline-block; margin-bottom: 20px; text-decoration: none; }
+.back:hover { text-decoration: underline; }
+h1 { font-size: 28px; line-height: 1.2; margin: 0 0 4px; }
+h2 { font-size: 17px; margin: 28px 0 6px; }
+p, ul { margin: 0 0 12px; }
+ul { padding-left: 22px; }
+li { margin-bottom: 4px; }
+.muted { color: var(--muted); }
+.summary { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; margin: 20px 0; }
+.summary p:last-child { margin-bottom: 0; }
+footer { margin-top: 36px; padding-top: 14px; border-top: 1px solid var(--line); font-size: 13px; color: var(--muted); }
+footer a { color: var(--muted); }

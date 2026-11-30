@@ -205,6 +205,19 @@ class Handler(SimpleHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         super().end_headers()
 
+    def send_error(self, code, message=None, explain=None):
+        """Missing pages get the app's 404 page (the same one GitHub Pages serves)."""
+        page = ROOT / "404.html"
+        if code != HTTPStatus.NOT_FOUND or self.path.startswith("/api/") or not page.is_file():
+            return super().send_error(code, message, explain)
+        body = page.read_bytes()
+        self.send_response(code)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
     # ---- helpers -------------------------------------------------------
     def send_json(self, obj, status=HTTPStatus.OK):
         body = json.dumps(obj).encode("utf-8")

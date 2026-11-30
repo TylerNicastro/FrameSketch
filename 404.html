@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Page Not Found · FrameSketch</title>
+  <meta name="robots" content="noindex">
+  <meta name="theme-color" content="#16181d">
+  <!-- Served for any missing path (by GitHub Pages and by server.py), so everything is inline
+       and links are worked out from the URL instead of being relative. -->
+  <style>
+    :root { --bg: #16181d; --panel: #1f2229; --line: #343946; --text: #e6e8ee; --muted: #8b92a3; --accent: #5b8cff; --accent-2: #3d6fe6; }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; margin: 0; }
+    body {
+      display: flex; align-items: center; justify-content: center; padding: 24px 16px;
+      background: var(--bg); color: var(--text); font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    }
+    main { max-width: 440px; text-align: center; }
+    .frames { display: flex; justify-content: center; gap: 8px; margin-bottom: 22px; }
+    .frames span {
+      width: 64px; height: 44px; border-radius: 6px; background: var(--panel); border: 2px solid var(--line);
+      display: flex; align-items: center; justify-content: center; font: 700 20px ui-monospace, Consolas, monospace; color: var(--muted);
+    }
+    .frames span:nth-child(2) { border-color: var(--accent); color: var(--text); border-style: dashed; }
+    h1 { font-size: 26px; margin: 0 0 8px; }
+    p { color: var(--muted); margin: 0 0 22px; }
+    a.btn {
+      display: inline-block; padding: 9px 18px; border-radius: 8px; text-decoration: none;
+      background: var(--accent-2); border: 1px solid var(--accent); color: #fff; font-weight: 600;
+    }
+    a.btn:hover { background: var(--accent); }
+    .links { margin-top: 18px; font-size: 13px; }
+    .links a { color: var(--muted); }
+  </style>
+</head>
+<body>
+<main>
+  <div class="frames" aria-hidden="true"><span>4</span><span>0</span><span>4</span></div>
+  <h1>This frame is missing</h1>
+  <p>The page you're looking for doesn't exist or has moved. Your projects are safe: they're stored on your device.</p>
+  <a class="btn" id="home" href="/">Open FrameSketch</a>
+  <div class="links"><a id="privacy" href="/privacy.html">Privacy</a> &middot; <a id="terms" href="/terms.html">Terms</a></div>
+</main>
+<script>
+  // On GitHub Pages the app lives at /<repo>/app/; with the local server it's at the site root.
+  (function () {
+    var seg = location.pathname.split('/')[1];
+    var base = /\.github\.io$/.test(location.hostname) && seg ? '/' + seg + '/app/' : '/';
+    document.getElementById('home').href = base;
+    document.getElementById('privacy').href = base + 'privacy.html';
+    document.getElementById('terms').href = base + 'terms.html';
+  })();
+</script>
+</body>
+</html>

@@ -1,7 +1,7 @@
 // The drawing / animation editor.
 import {
   $, $$, el, uid, clamp, makeCanvas, hexToRgba, rgbToHex, loadImage,
-  toast, modal, sheet, confirmModal, promptModal, isModalOpen,
+  toast, modal, sheet, confirmModal, promptModal, isModalOpen, linkSlider,
 } from './util.js';
 import * as A from './audio.js';
 import { TrackView, trackColor } from './tracks.js';
@@ -28,10 +28,12 @@ const cloneTracks = ts => ts.map(t => ({ ...t, clips: t.clips.map(c => ({ ...c }
 
 const UNDO_LIMIT = 30;
 const TOOL_NAMES = {
-  brush: 'Brush', eraser: 'Eraser', fill: 'Fill bucket', picker: 'Eyedropper',
+  brush: 'Brush', spray: 'Spray can', eraser: 'Eraser', fill: 'Fill bucket', picker: 'Eyedropper',
   rect: 'Rectangle select', lasso: 'Lasso select', move: 'Move', caption: 'Caption',
 };
-const TOOL_KEYS = { b: 'brush', e: 'eraser', g: 'fill', i: 'picker', m: 'rect', l: 'lasso', v: 'move', t: 'caption' };
+const TOOL_KEYS = { b: 'brush', a: 'spray', e: 'eraser', g: 'fill', i: 'picker', m: 'rect', l: 'lasso', v: 'move', t: 'caption' };
+const PAINT_TOOLS = ['brush', 'spray', 'eraser']; // tools that paint strokes and have a size
+const SIZE_MAX = 2000;
 
 const ctx2d = c => c.getContext('2d');
 
@@ -62,8 +64,11 @@ export class Editor {
     this.tool = 'brush';
     this.color = '#222222';
     this.recent = [];
-    // brush and eraser keep their own size / opacity
-    this.toolSettings = { brush: { size: 8, opacity: 1 }, eraser: { size: 30, opacity: 1 } };
+    // brush, spray, eraser and fill keep their own size / opacity (fill only uses opacity)
+    this.toolSettings = {
+      brush: { size: 8, opacity: 1 }, spray: { size: 60, opacity: 0.25, density: 0.4 },
+      eraser: { size: 30, opacity: 1 }, fill: { size: 8, opacity: 1 },
+    };
     this.smoothing = 0.3;
     this.tracks = [];
     this.zoom = 1;
@@ -169,6 +174,7 @@ export class Editor {
     this.undoStack = [];
     this.redoStack = [];
     this.action = null;
+    clearInterval(this.stroke?.timer);
     this.stroke = null;
 
     this.view.width = this.W;
@@ -288,8 +294,11 @@ export class Editor {
   layerById(id) { return this.layers.find(l => l.id === id); }
   frameById(id) { return this.frames.find(f => f.id === id); }
 
-  /** Size / opacity of the brush or eraser, whichever is in use (a pen's eraser tip counts as the eraser). */
-  get brushSet() { return this.toolSettings[this.stroke?.eraser || (!this.stroke && this.tool === 'eraser') ? 'eraser' : 'brush']; }
+  /** Settings of the tool in use: the stroke's tool while painting (a pen's eraser tip counts as the eraser). */
+  get brushSet() {
+    const k = this.stroke ? (this.stroke.eraser ? 'eraser' : this.stroke.spray ? 'spray' : 'brush') : this.tool;
+    return this.toolSettings[k] || this.toolSettings.brush;
+  }
   get size() { return this.brushSet.size; }
   set size(v) { this.brushSet.size = v; }
   get opacity() { return this.brushSet.opacity; }
@@ -408,7 +417,11 @@ export class Editor {
   /** Resize handles of the selected caption's box (only free captions can be resized). */
   captionHandles(c) {
     if (!c || c.anchor) return [];
-    const b = this.captionBounds(c);
+    return this.boxHandles(this.captionBounds(c));
+  }
+
+  /** The 8 resize handles (corners and edge midpoints) of a box. */
+  boxHandles(b) {
     const xs = { w: b.x, c: b.x + b.w / 2, e: b.x + b.w }, ys = { n: b.y, m: b.y + b.h / 2, s: b.y + b.h };
     return ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'].map(k => {
       const v = k.includes('n') ? 'n' : k.includes('s') ? 's' : 'm';
@@ -421,6 +434,62 @@ export class Editor {
     if (!['caption', 'move'].includes(this.tool) || this.playing) return null;
     const tol = 7 / this.zoom;
     return this.captionHandles(this.selectedCaption()).find(h => Math.abs(h.x - p.x) <= tol && Math.abs(h.y - p.y) <= tol) || null;
+  }
+
+  /** Bounding box of the pixel selection, in document coordinates. */
+  selBox() {
+    const pts = this.selection.points;
+    const xs = pts.map(q => q[0]), ys = pts.map(q => q[1]);
+    const x = Math.min(...xs), y = Math.min(...ys);
+    return { x, y, w: Math.max(...xs) - x, h: Math.max(...ys) - y };
+  }
+
+  /**
+   * The selection's transform box: an unrotated box plus the angle it's turned by (around its
+   * center). Once pixels have been resized or rotated that's the floating box; before that it's the
+   * selection's plain bounding box.
+   */
+  selFrame() {
+    const fl = this.floating;
+    if (fl?.orig) return { box: { ...fl.box, x: fl.box.x + fl.dx, y: fl.box.y + fl.dy }, angle: fl.angle || 0 };
+    return { box: this.selBox(), angle: 0 };
+  }
+
+  /** A point given in the box's unrotated coordinates, turned by the box's angle around its center. */
+  turn(x, y, { box: b, angle }) {
+    if (!angle) return { x, y };
+    const cx = b.x + b.w / 2, cy = b.y + b.h / 2, c = Math.cos(angle), s = Math.sin(angle);
+    return { x: cx + (x - cx) * c - (y - cy) * s, y: cy + (x - cx) * s + (y - cy) * c };
+  }
+
+  /**
+   * Resize handles (corners and edges) and the rotate handle (`rot`, on a stick above the top edge)
+   * of the pixel selection: shown with the select / move tools on a drawing layer.
+   */
+  selHandles() {
+    if (!this.selection || this.playing || !['rect', 'lasso', 'move'].includes(this.tool)) return [];
+    if (this.layer?.type !== 'raster' || (this.action && !['selResize', 'selRotate'].includes(this.action.tool))) return [];
+    const fr = this.selFrame(), b = fr.box;
+    const hs = this.boxHandles(b).map(h => ({ ...h, ...this.turn(h.x, h.y, fr) }));
+    // above the top edge; below the bottom or just inside when that would be off the canvas (and unclickable)
+    const stick = 26 / this.zoom, m = 6 / this.zoom;
+    const spots = [[b.y - stick, 'n'], [b.y + b.h + stick, 's'], [b.y + stick, 'n']]
+      .map(([y, from]) => ({ k: 'rot', from, ...this.turn(b.x + b.w / 2, y, fr) }));
+    hs.push(spots.find(q => q.x >= m && q.y >= m && q.x <= this.W - m && q.y <= this.H - m) || spots[2]);
+    return hs;
+  }
+
+  selHandleAt(p, touch = false) {
+    const tol = (touch ? 14 : 7) / this.zoom;
+    return this.selHandles().find(h => Math.abs(h.x - p.x) <= tol && Math.abs(h.y - p.y) <= tol) || null;
+  }
+
+  /** Mouse cursor for a selection handle, matching the direction it points once the box is rotated. */
+  selCursor(h) {
+    if (h.k === 'rot') return 'grab';
+    const dir = { n: -90, s: 90, e: 0, w: 180, ne: -45, nw: -135, se: 45, sw: 135 }[h.k];
+    const deg = ((dir + this.selFrame().angle * 180 / Math.PI) % 180 + 180) % 180;
+    return ['ew-resize', 'nwse-resize', 'ns-resize', 'nesw-resize'][Math.round(deg / 45) % 4];
   }
 
   drawCaptions(g, caps, alpha = 1) {
@@ -479,6 +548,40 @@ export class Editor {
     const a = this.action;
     if (a?.sel?.length > 1) ants(this.polyPath(a.sel, a.tool === 'rect'));
 
+    // resize and rotate handles on the selection's (possibly rotated) box
+    const selHandles = this.selHandles();
+    if (selHandles.length) {
+      const fr = this.selFrame(), b = fr.box;
+      if (this.selection.points.length > 4 || fr.angle) { // lasso or rotated: show the box being transformed
+        const box = this.polyPath([[b.x, b.y], [b.x + b.w, b.y], [b.x + b.w, b.y + b.h], [b.x, b.y + b.h]]
+          .map(([x, y]) => { const q = this.turn(x, y, fr); return [q.x, q.y]; }));
+        g.lineWidth = px; g.setLineDash([2 * px, 3 * px]); g.strokeStyle = 'rgba(91,140,255,.8)';
+        g.stroke(box); g.setLineDash([]);
+      }
+      // the rotate handle sits on a stick above the top edge
+      const rot = selHandles.find(h => h.k === 'rot'), top = selHandles.find(h => h.k === rot.from);
+      g.lineWidth = px; g.strokeStyle = '#5b8cff';
+      g.beginPath(); g.moveTo(top.x, top.y); g.lineTo(rot.x, rot.y); g.stroke();
+      g.beginPath(); g.arc(rot.x, rot.y, 5 * px, 0, Math.PI * 2);
+      g.fillStyle = '#fff'; g.fill(); g.stroke();
+      if (a?.tool === 'selRotate') {
+        const deg = Math.round(((fr.angle * 180 / Math.PI) % 360 + 540) % 360 - 180);
+        g.font = `${12 * px}px system-ui, sans-serif`;
+        g.textAlign = 'center';
+        g.lineWidth = 3 * px; g.strokeStyle = 'rgba(0,0,0,.7)'; g.strokeText(`${deg}°`, rot.x, rot.y - 10 * px);
+        g.fillStyle = '#fff'; g.fillText(`${deg}°`, rot.x, rot.y - 10 * px);
+      }
+      const hs = 8 * px;
+      for (const h of selHandles) {
+        if (h.k === 'rot') continue;
+        g.fillStyle = '#fff';
+        g.fillRect(h.x - hs / 2, h.y - hs / 2, hs, hs);
+        g.lineWidth = px;
+        g.strokeStyle = '#5b8cff';
+        g.strokeRect(h.x - hs / 2, h.y - hs / 2, hs, hs);
+      }
+    }
+
     // selected caption
     const sc = this.selectedCaption();
     if (sc && !this.playing) {
@@ -501,7 +604,7 @@ export class Editor {
     }
 
     // brush cursor
-    if (this.hover && !this.playing && (this.tool === 'brush' || this.tool === 'eraser')) {
+    if (this.hover && !this.playing && PAINT_TOOLS.includes(this.tool)) {
       const r = Math.max(0.5, this.size / 2);
       g.beginPath();
       g.arc(this.hover.x, this.hover.y, r, 0, Math.PI * 2);
@@ -569,10 +672,11 @@ export class Editor {
     $$('#toolbar button').forEach(b => b.classList.toggle('active', b.dataset.tool === t));
     $('#toolOptionsTitle').textContent = TOOL_NAMES[t];
     $$('#toolOptions .opt').forEach(o => (o.hidden = !o.dataset.for.split(' ').includes(t)));
-    if (t === 'brush' || t === 'eraser') {
-      const s = this.toolSettings[t];
-      $('#sizeInput').value = s.size; $('#sizeOut').textContent = s.size;
-      $('#opacityInput').value = Math.round(s.opacity * 100); $('#opacityOut').textContent = Math.round(s.opacity * 100) + '%';
+    const s = this.toolSettings[t];
+    if (s && this.showSlider) {
+      this.showSlider.size(s.size);
+      this.showSlider.opacity(Math.round(s.opacity * 100));
+      if (s.density != null) this.showSlider.density(Math.round(s.density * 100));
     }
     this.scroll.style.cursor = this.toolCursor();
     this.syncQuickBar();
@@ -673,16 +777,24 @@ export class Editor {
     if (e.button !== 0 && !penEraser) return;
     const p = this.pt(e);
     let tool = penEraser ? 'eraser' : this.tool;
-    if (e.altKey && ['brush', 'eraser', 'fill'].includes(tool)) tool = 'picker';
+    if (e.altKey && ['brush', 'spray', 'eraser', 'fill'].includes(tool)) tool = 'picker';
     try { this.scroll.setPointerCapture(e.pointerId); } catch { /* pointer already gone */ }
+    // a selection's resize handle wins over starting a new selection or a move
+    const handle = !penEraser && this.selHandleAt(p, e.pointerType === 'touch');
+    if (handle) {
+      if (!this.paintable()) return;
+      this.startSelResize(handle, p);
+      return;
+    }
     this.action = { tool, start: p };
 
     switch (tool) {
       case 'brush':
+      case 'spray':
       case 'eraser':
         if (!this.paintable()) { this.action = null; return; }
         this.warnOutsideSelection(p);
-        this.startStroke(p, e, tool === 'eraser');
+        this.startStroke(p, e, tool === 'eraser', tool === 'spray');
         break;
       case 'fill':
         if (e.pointerType === 'touch') { this.action = { tool: 'fill', start: p, pending: true }; break; }
@@ -705,7 +817,7 @@ export class Editor {
         if (this.layer.type === 'caption') { this.captionDown(p, false); break; }
         if (!this.paintable()) { this.action = null; return; }
         if (!this.floating) this.lift();
-        this.action.origin = { dx: this.floating.dx, dy: this.floating.dy };
+        this.action.origin = { dx: this.floating.dx, dy: this.floating.dy, box: this.floating.box && { ...this.floating.box } };
         this.action.selOrig = this.selection?.points.map(q => [...q]);
         break;
       case 'caption':
@@ -724,8 +836,8 @@ export class Editor {
     this.hover = p;
     this.updateStatus(p);
     if (!a) {
-      const h = this.captionHandleAt(p);
-      this.scroll.style.cursor = h ? HANDLE_CURSORS[h.k] : this.toolCursor();
+      const ch = this.captionHandleAt(p), sh = !ch && this.selHandleAt(p);
+      this.scroll.style.cursor = ch ? HANDLE_CURSORS[ch.k] : sh ? this.selCursor(sh) : this.toolCursor();
       this.renderOverlay();
       return;
     }
@@ -736,7 +848,15 @@ export class Editor {
         this.scroll.scrollLeft = a.sl - (e.clientX - a.sx);
         this.scroll.scrollTop = a.st - (e.clientY - a.sy);
         break;
+      case 'selResize':
+        this.resizeSel(p, e.shiftKey);
+        break;
+      case 'selRotate':
+        this.rotateSel(p, e.shiftKey);
+        this.renderOverlay();
+        break;
       case 'brush':
+      case 'spray':
       case 'eraser':
       {
         const evs = e.getCoalescedEvents?.();
@@ -764,9 +884,15 @@ export class Editor {
         if (!this.floating) break;
         {
           const dx = Math.round(p.x - a.start.x), dy = Math.round(p.y - a.start.y);
-          this.floating.dx = a.origin.dx + dx;
-          this.floating.dy = a.origin.dy + dy;
-          if (a.selOrig) this.setSelection(a.selOrig.map(([x, y]) => [x + dx, y + dy]));
+          if (this.floating.orig) {
+            // resized / rotated pixels move by redrawing from the original, so nothing gets cut off at the edges
+            this.floating.box = { ...a.origin.box, x: a.origin.box.x + dx, y: a.origin.box.y + dy };
+            this.drawScaled();
+          } else {
+            this.floating.dx = a.origin.dx + dx;
+            this.floating.dy = a.origin.dy + dy;
+            if (a.selOrig) this.setSelection(a.selOrig.map(([x, y]) => [x + dx, y + dy]));
+          }
           this.requestRender();
         }
         break;
@@ -794,8 +920,13 @@ export class Editor {
     if (a.capResize) { if (a.capResize.pushed) this.renderCaptionPanel(); this.renderOverlay(); return; }
     switch (a.tool) {
       case 'brush':
+      case 'spray':
       case 'eraser':
         this.endStroke(p, e);
+        break;
+      case 'selResize':
+      case 'selRotate':
+        this.scroll.style.cursor = this.toolCursor();
         break;
       case 'rect': {
         const [x0, y0] = a.sel[0];
@@ -830,13 +961,15 @@ export class Editor {
   // =====================================================================
   // brush / eraser
   // =====================================================================
-  startStroke(p, e, eraser) {
+  startStroke(p, e, eraser, spray = false) {
     this.commitFloating();
     this.pushUndo(this.snap(this.frame, this.layer));
     const g = ctx2d(this.strokeBuf);
     g.clearRect(0, 0, this.W, this.H);
-    this.stroke = { eraser, last: p, sm: p };
-    this.segment(p, p, this.size * this.pressure(e));
+    this.stroke = { eraser, spray, last: p, sm: p, w: this.size * this.pressure(e) };
+    this.segment(p, p, this.stroke.w);
+    // a spray can keeps spraying while held still, so paint builds up where it lingers
+    if (spray) this.stroke.timer = setInterval(() => { this.sprayBurst(this.stroke.last, this.stroke.w); this.requestRender(); }, 40);
     this.requestRender();
   }
 
@@ -845,14 +978,16 @@ export class Editor {
     if (!s) return;
     const k = this.smoothing;
     s.sm = { x: s.sm.x + (p.x - s.sm.x) * (1 - k), y: s.sm.y + (p.y - s.sm.y) * (1 - k) };
-    this.segment(s.last, s.sm, this.size * this.pressure(e));
+    s.w = this.size * this.pressure(e);
+    this.segment(s.last, s.sm, s.w);
     s.last = s.sm;
   }
 
   endStroke(p, e) {
     const s = this.stroke;
     if (!s) return;
-    if (Math.hypot(p.x - s.last.x, p.y - s.last.y) >= 0.5) this.segment(s.last, p, this.size * this.pressure(e));
+    clearInterval(s.timer);
+    if (!s.spray && Math.hypot(p.x - s.last.x, p.y - s.last.y) >= 0.5) this.segment(s.last, p, this.size * this.pressure(e));
     const g = ctx2d(this.frame.cels[this.activeId]);
     this.applyStroke(g);
     this.touch(this.frame, this.activeId);
@@ -862,7 +997,45 @@ export class Editor {
     this.updateLayerThumbs();
   }
 
+  /** One puff of the spray can: random specks inside a circle, denser toward the middle. */
+  sprayBurst(c, w) {
+    const g = ctx2d(this.strokeBuf);
+    const r = Math.max(1, w / 2);
+    const set = this.toolSettings.spray;
+    // speck count grows with the nozzle's area so big and small sprays look equally dense
+    const n = Math.max(1, Math.round(set.density * (4 + r * r * 0.06)));
+    const dot = Math.max(0.6, r / 28);
+    g.save();
+    g.fillStyle = this.color;
+    g.globalAlpha = set.opacity; // each speck carries the opacity, so overlapping specks stack up
+    g.beginPath();
+    for (let i = 0; i < n; i++) {
+      const ang = Math.random() * Math.PI * 2;
+      const d = r * Math.random() ** 0.75; // a little heavier in the center, like a real can
+      const x = c.x + Math.cos(ang) * d, y = c.y + Math.sin(ang) * d;
+      const s = dot * (0.5 + Math.random());
+      g.moveTo(x + s, y);
+      g.arc(x, y, s, 0, Math.PI * 2);
+    }
+    g.fill();
+    g.restore();
+  }
+
   segment(a, b, w) {
+    const s = this.stroke;
+    if (s?.spray) {
+      // puff at even spacing along the path so quick strokes don't leave gaps (the timer covers holding still)
+      if (!s.puff) { s.puff = b; this.sprayBurst(b, w); return; }
+      const step = Math.max(1, w / 4);
+      let dist = Math.hypot(b.x - s.puff.x, b.y - s.puff.y);
+      while (dist >= step) {
+        const t = step / dist;
+        s.puff = { x: s.puff.x + (b.x - s.puff.x) * t, y: s.puff.y + (b.y - s.puff.y) * t };
+        this.sprayBurst(s.puff, w);
+        dist -= step;
+      }
+      return;
+    }
     const g = ctx2d(this.strokeBuf);
     g.fillStyle = g.strokeStyle = this.color;
     w = Math.max(0.5, w);
@@ -885,7 +1058,7 @@ export class Editor {
   applyStroke(g) {
     g.save();
     if (this.selection) g.clip(this.selection.path);
-    g.globalAlpha = this.opacity;
+    g.globalAlpha = this.stroke.spray ? 1 : this.opacity; // spray specks already carry their opacity
     g.globalCompositeOperation = this.stroke.eraser ? 'destination-out' : 'source-over';
     g.drawImage(this.strokeBuf, 0, 0);
     g.restore();
@@ -912,7 +1085,7 @@ export class Editor {
     } else {
       src = ctx2d(f.cels[l.id]).getImageData(0, 0, W, H);
     }
-    let mask = floodMask(src, x, y, Number($('#tolInput').value));
+    let mask = floodMask(src, x, y, this.tolerance);
     if ($('#fillGrowInput').checked) mask = dilate(mask, W, H);
 
     const out = new ImageData(W, H);
@@ -1021,18 +1194,156 @@ export class Editor {
     else g.setTransform(1, 0, 0, -1, 0, 2 * (cy - fl.dy));
     g.drawImage(fl.canvas, 0, 0);
     fl.canvas = out;
+    fl.orig = null; // later resizes start from the flipped pixels
     if (pts) this.setSelection(pts.map(([x, y]) => (dir === 'h' ? [2 * cx - x, y] : [x, 2 * cy - y])));
     this.render();
     this.updateLayerThumbs();
     toast(`Flipped ${dir === 'h' ? 'horizontally' : 'vertically'}${pts ? '' : ' (whole layer)'}. Enter drops it, Ctrl+Z undoes.`);
   }
 
+  /**
+   * Start dragging one of the selection's resize handles. The selected pixels are lifted (if they
+   * aren't floating already) and kept as an unscaled original, so several resizes in a row scale
+   * from the original pixels instead of blurring a little more each time.
+   */
+  startSelResize(handle, p) {
+    const fl = this.transformable();
+    if (handle.k === 'rot') {
+      const c = { x: fl.box.x + fl.box.w / 2, y: fl.box.y + fl.box.h / 2 };
+      this.action = { tool: 'selRotate', start: p, c, angle0: fl.angle, a0: Math.atan2(p.y - c.y, p.x - c.x) };
+      this.scroll.style.cursor = 'grabbing';
+      return;
+    }
+    this.action = { tool: 'selResize', handle: handle.k, start: p, box0: { ...fl.box } };
+    this.scroll.style.cursor = this.selCursor(handle);
+  }
+
+  /**
+   * Lift the selection (if needed) and keep its unscaled, unrotated pixels as `floating.orig`, so
+   * resizes and rotations always redraw from the original instead of blurring a little more each time.
+   */
+  transformable() {
+    if (!this.floating) this.lift();
+    const fl = this.floating;
+    if (!fl.orig) {
+      // crop the floating pixels to the selection's box (as they appear now, moves included)
+      const box = this.selBox();
+      const x0 = Math.floor(box.x), y0 = Math.floor(box.y);
+      const w = Math.max(1, Math.ceil(box.x + box.w) - x0), h = Math.max(1, Math.ceil(box.y + box.h) - y0);
+      const crop = makeCanvas(w, h);
+      ctx2d(crop).drawImage(fl.canvas, fl.dx - x0, fl.dy - y0);
+      fl.orig = { canvas: crop, box: { x: x0, y: y0, w, h }, points: this.selection.points.map(q => [...q]) };
+      fl.box = { ...fl.orig.box };
+      fl.angle = 0;
+      fl.canvas = makeCanvas(this.W, this.H);
+    } else {
+      fl.box = { ...fl.box, x: fl.box.x + fl.dx, y: fl.box.y + fl.dy }; // fold any move into the box
+    }
+    fl.dx = fl.dy = 0;
+    this.drawScaled();
+    return fl;
+  }
+
+  rotateSel(p, snap) {
+    const a = this.action, fl = this.floating;
+    if (!fl?.orig) return;
+    let ang = a.angle0 + Math.atan2(p.y - a.c.y, p.x - a.c.x) - a.a0;
+    if (snap) ang = Math.round(ang / (Math.PI / 12)) * (Math.PI / 12); // Shift: steps of 15°
+    fl.angle = ang;
+    this.drawScaled();
+    this.requestRender();
+  }
+
+  /** Turn the selection (or the whole layer, if nothing is selected) by 90° clockwise (1) or counterclockwise (-1). */
+  rotate90(dir) {
+    if (this.layer.type !== 'raster') { toast('Rotate works on drawing layers. Pick one in the layers panel.', true); return; }
+    if (!this.paintable()) return;
+    const whole = !this.selection;
+    if (whole) {
+      if (this.floating) this.commitFloating(); // a moved layer: drop it, then rotate all of it
+      this.setSelection([[0, 0], [this.W, 0], [this.W, this.H], [0, this.H]]);
+    }
+    const fl = this.transformable();
+    fl.angle = Math.round((fl.angle + dir * Math.PI / 2) / (Math.PI / 2)) * (Math.PI / 2);
+    this.drawScaled();
+    this.render();
+    this.updateLayerThumbs();
+    toast(`Rotated ${dir > 0 ? 'clockwise' : 'counterclockwise'}${whole ? ' (whole layer)' : ''}. Drag the round handle for any angle; Enter drops it, Ctrl+Z undoes.`);
+  }
+
+  resizeSel(p, keepRatio) {
+    const a = this.action, fl = this.floating;
+    if (!fl?.orig) return;
+    const b0 = a.box0, k = a.handle, ang = fl.angle || 0;
+    // work in the box's own (unrotated) directions
+    const mx = p.x - a.start.x, my = p.y - a.start.y;
+    const dx = mx * Math.cos(ang) + my * Math.sin(ang), dy = -mx * Math.sin(ang) + my * Math.cos(ang);
+    let x0 = b0.x, y0 = b0.y, x1 = b0.x + b0.w, y1 = b0.y + b0.h;
+    if (k.includes('w')) x0 = Math.min(x0 + dx, x1 - 1);
+    if (k.includes('e')) x1 = Math.max(x1 + dx, x0 + 1);
+    if (k.includes('n')) y0 = Math.min(y0 + dy, y1 - 1);
+    if (k.includes('s')) y1 = Math.max(y1 + dy, y0 + 1);
+    let w = x1 - x0, h = y1 - y0;
+    if (keepRatio) {
+      const r = b0.w / b0.h;
+      if (k.length === 2) { // corner: follow the larger change
+        if (w / b0.w > h / b0.h) h = w / r; else w = h * r;
+      } else if (k === 'e' || k === 'w') h = w / r;
+      else w = h * r;
+      // keep the opposite side (or the middle, for edge handles) in place
+      if (k.includes('w')) x0 = x1 - w; else if (!k.includes('e')) x0 = b0.x + (b0.w - w) / 2;
+      if (k.includes('n')) y0 = y1 - h; else if (!k.includes('s')) y0 = b0.y + (b0.h - h) / 2;
+    }
+    w = Math.max(1, w); h = Math.max(1, h);
+    let nb = { x: x0, y: y0, w, h };
+    if (ang) {
+      // the box turns around its center, which moved: shift it so the side (or corner) opposite the
+      // handle stays where it was on screen
+      const ax = k.includes('w') ? 1 : k.includes('e') ? 0 : 0.5, ay = k.includes('n') ? 1 : k.includes('s') ? 0 : 0.5;
+      const before = this.turn(b0.x + ax * b0.w, b0.y + ay * b0.h, { box: b0, angle: ang });
+      const after = this.turn(nb.x + ax * w, nb.y + ay * h, { box: nb, angle: ang });
+      nb = { ...nb, x: nb.x + before.x - after.x, y: nb.y + before.y - after.y };
+    } else {
+      nb = { x: Math.round(x0), y: Math.round(y0), w: Math.round(w), h: Math.round(h) };
+    }
+    fl.box = { ...nb, w: Math.max(1, nb.w), h: Math.max(1, nb.h) };
+    this.drawScaled();
+    this.requestRender();
+  }
+
+  /**
+   * Redraw the floating canvas from the original pixels, scaled into `floating.box` and turned by
+   * `floating.angle` around its center, and move the selection outline along.
+   */
+  drawScaled() {
+    const fl = this.floating, o = fl.orig, b = fl.box, ang = fl.angle || 0;
+    const g = ctx2d(fl.canvas);
+    g.clearRect(0, 0, this.W, this.H);
+    g.imageSmoothingQuality = 'high';
+    g.save();
+    g.translate(b.x + b.w / 2, b.y + b.h / 2);
+    g.rotate(ang);
+    g.drawImage(o.canvas, -b.w / 2, -b.h / 2, b.w, b.h);
+    g.restore();
+    const sx = b.w / o.box.w, sy = b.h / o.box.h, fr = { box: b, angle: ang };
+    this.setSelection(o.points.map(([x, y]) => {
+      const q = this.turn(b.x + (x - o.box.x) * sx, b.y + (y - o.box.y) * sy, fr);
+      return [q.x, q.y];
+    }));
+  }
+
   nudge(dx, dy) {
     if (!this.paintable()) return;
     if (!this.floating) this.lift();
-    this.floating.dx += dx;
-    this.floating.dy += dy;
-    if (this.selection) this.setSelection(this.selection.points.map(([x, y]) => [x + dx, y + dy]));
+    const fl = this.floating;
+    if (fl.orig) {
+      fl.box = { ...fl.box, x: fl.box.x + dx, y: fl.box.y + dy };
+      this.drawScaled();
+    } else {
+      fl.dx += dx;
+      fl.dy += dy;
+      if (this.selection) this.setSelection(this.selection.points.map(([x, y]) => [x + dx, y + dy]));
+    }
     this.render();
   }
 
@@ -1439,7 +1750,7 @@ export class Editor {
     $('#capColor').value = c.color;
     $('#capOutline').value = c.outline;
     $('#capBox').value = c.box;
-    $('#capBoxAlpha').value = Math.round(c.boxAlpha * 100);
+    this.showSlider.capBoxAlpha(Math.round(c.boxAlpha * 100));
     $('#capAlign').value = c.align;
     $('#capBold').checked = c.bold;
   }
@@ -1661,8 +1972,7 @@ export class Editor {
       ul.append(li);
     }
     const l = this.layer;
-    $('#layerOpInput').value = Math.round(l.opacity * 100);
-    $('#layerOpOut').textContent = Math.round(l.opacity * 100) + '%';
+    this.showSlider.layerOp(Math.round(l.opacity * 100));
     const idx = this.layers.indexOf(l);
     $('#btnLayerUp').disabled = idx === this.layers.length - 1;
     $('#btnLayerDown').disabled = idx === 0;
@@ -2081,13 +2391,21 @@ export class Editor {
     this.action = null;
     if (!a) return;
     if (this.stroke) {
+      clearInterval(this.stroke.timer);
       this.stroke = null;
       this.undoStack.pop(); // startStroke pushed one; the stroke wasn't applied yet
       this.redoStack = this.lastRedo || []; // ...and starting it cleared redo (a three-finger tap needs it)
     } else if (a.tool === 'move' && this.floating && a.origin) {
       this.floating.dx = a.origin.dx;
       this.floating.dy = a.origin.dy;
-      if (a.selOrig) this.setSelection(a.selOrig);
+      if (a.origin.box && this.floating.orig) { this.floating.box = a.origin.box; this.drawScaled(); }
+      else if (a.selOrig) this.setSelection(a.selOrig);
+    } else if (a.tool === 'selResize' && this.floating?.orig) {
+      this.floating.box = a.box0;
+      this.drawScaled();
+    } else if (a.tool === 'selRotate' && this.floating?.orig) {
+      this.floating.angle = a.angle0;
+      this.drawScaled();
     }
     this.requestRender();
     this.renderOverlay();
@@ -2423,15 +2741,16 @@ export class Editor {
     box.innerHTML = '';
     box.append(el('div', { class: 'ruler-space', textContent: 'Tracks' }));
     this.tracks.forEach((t, i) => {
-      const vol = el('input', { type: 'range', min: 0, max: 200, value: Math.round(t.volume * 100), title: `Volume ${Math.round(t.volume * 100)}%` });
-      vol.addEventListener('click', e => e.stopPropagation());
-      vol.addEventListener('input', () => {
-        t.volume = +vol.value / 100;
-        vol.title = `Volume ${vol.value}%`;
+      const vol = el('input', { type: 'range', min: 0, max: 200, value: Math.round(t.volume * 100), title: 'Volume' });
+      const volNum = el('input', { type: 'number', min: 0, max: 400, step: 1, title: 'Volume % (type up to 400)' });
+      for (const x of [vol, volNum]) x.addEventListener('click', e => e.stopPropagation());
+      volNum.addEventListener('dblclick', e => e.stopPropagation()); // not a rename
+      linkSlider(vol, volNum, v => {
+        t.volume = v / 100;
         const g = this.trackGains?.get(t.id);
         if (g && !t.muted) g.gain.value = t.volume;
         this.setDirty(true);
-      });
+      })(Math.round(t.volume * 100));
       const row = el('div', { class: 'track-head' + (t.id === this.selTrackId ? ' active' : ''), onclick: () => this.onSelectTrack(t.id) },
         el('span', { class: 'swatch', style: `background:${trackColor(i)}` }),
         el('span', { class: 'tname', textContent: t.name, title: `${t.name} (double-click to rename)` }),
@@ -2447,7 +2766,7 @@ export class Editor {
             this.trackView.draw();
           },
         }),
-        vol,
+        vol, volNum,
         el('button', { class: 'danger', textContent: '×', title: 'Delete track', onclick: e => { e.stopPropagation(); this.deleteTrack(t.id); } }),
       );
       row.addEventListener('dblclick', async () => {
@@ -2538,8 +2857,7 @@ export class Editor {
     }
     $('#audioInfo').textContent = info;
     if (c) {
-      $('#audioGain').value = Math.round(c.audio.gain * 100);
-      $('#audioGainOut').textContent = Math.round(c.audio.gain * 100) + '%';
+      this.showSlider.audioGain(Math.round(c.audio.gain * 100));
       $('#clipTrim').checked = c.trim;
     }
     this.refreshAudioButtons();
@@ -2553,7 +2871,7 @@ export class Editor {
   refreshAudioButtons() {
     const has = !!this.clip, sel = !!this.wave.sel;
     $('#btnAudioSplit').disabled = !this.tracks.some(t => t.clips.length);
-    for (const id of ['btnAudioPlay', 'btnAudioNormalize', 'btnAudioDelete', 'audioGain', 'clipTrim']) $('#' + id).disabled = !has;
+    for (const id of ['btnAudioPlay', 'btnAudioNormalize', 'btnAudioDelete', 'audioGain', 'audioGainNum', 'clipTrim']) $('#' + id).disabled = !has;
     for (const id of ['btnAudioPlaySel', 'btnAudioKeep', 'btnAudioCut', 'btnAudioSilence']) $('#' + id).disabled = !has || !sel;
     $('#btnAudioFit').disabled = !has || this.clip.frameId !== this.frame?.id;
   }
@@ -2716,6 +3034,8 @@ export class Editor {
     });
     on('#btnFlipH', 'click', () => this.flip('h'));
     on('#btnFlipV', 'click', () => this.flip('v'));
+    on('#btnRotL', 'click', () => this.rotate90(-1));
+    on('#btnRotR', 'click', () => this.rotate90(1));
     on('#capAutoSize', 'click', () => this.autoSizeCaption());
 
     // color
@@ -2731,11 +3051,16 @@ export class Editor {
     for (const c of PALETTE) sw.append(el('button', { title: c, style: `background:${c}`, onclick: () => this.setColor(c) }));
 
     // tool options
-    const range = (sel, out, fmt, set) => on(sel, 'input', e => { const v = +e.target.value; $(out).textContent = fmt(v); set(v); });
-    range('#sizeInput', '#sizeOut', v => v, v => { this.size = v; this.renderOverlay(); });
-    range('#opacityInput', '#opacityOut', v => v + '%', v => (this.opacity = v / 100));
-    range('#smoothInput', '#smoothOut', v => v + '%', v => (this.smoothing = v / 100));
-    range('#tolInput', '#tolOut', v => v, () => {});
+    // every slider has a number box next to it for typing an exact (or out-of-range) value
+    const slider = (id, set, onCommit) => linkSlider($(`#${id}Input`), $(`#${id}Num`), set, onCommit);
+    this.showSlider = {
+      size: slider('size', v => { this.size = Math.round(v); this.syncQuickBar(); this.renderOverlay(); }),
+      opacity: slider('opacity', v => (this.opacity = v / 100)),
+      density: slider('density', v => (this.toolSettings.spray.density = v / 100)),
+      smooth: slider('smooth', v => (this.smoothing = v / 100)),
+      tol: slider('tol', v => (this.tolerance = v)),
+    };
+    this.tolerance = +$('#tolInput').value;
     // auto-save (on by default; remembered per device)
     try { $('#chkAutoSave').checked = localStorage.getItem('fs.autosave') !== '0'; } catch { /* storage blocked */ }
     on('#chkAutoSave', 'change', e => {
@@ -2801,10 +3126,11 @@ export class Editor {
     on('#capColor', 'input', e => this.editCaption('color', e.target.value));
     on('#capOutline', 'input', e => this.editCaption('outline', e.target.value));
     on('#capBox', 'input', e => this.editCaption('box', e.target.value));
-    on('#capBoxAlpha', 'input', e => this.editCaption('boxAlpha', +e.target.value / 100));
+    this.showSlider.capBoxAlpha = linkSlider($('#capBoxAlpha'), $('#capBoxAlphaNum'),
+      v => this.editCaption('boxAlpha', v / 100), () => (this.capEditPushed = false));
     on('#capAlign', 'change', e => this.editCaption('align', e.target.value));
     on('#capBold', 'change', e => this.editCaption('bold', e.target.checked));
-    for (const id of ['#capText', '#capSize', '#capColor', '#capOutline', '#capBox', '#capBoxAlpha']) {
+    for (const id of ['#capText', '#capSize', '#capColor', '#capOutline', '#capBox']) {
       on(id, 'change', () => (this.capEditPushed = false));
     }
     for (const id of ['#capFont', '#capAlign', '#capBold']) on(id, 'change', () => (this.capEditPushed = false));
@@ -2827,9 +3153,8 @@ export class Editor {
     on('#btnLayerDown', 'click', () => this.moveLayer(-1));
     on('#btnDupLayer', 'click', () => this.duplicateLayer());
     on('#btnMergeDown', 'click', () => this.mergeDown());
-    on('#layerOpInput', 'input', e => {
-      this.layer.opacity = +e.target.value / 100;
-      $('#layerOpOut').textContent = e.target.value + '%';
+    this.showSlider.layerOp = slider('layerOp', v => {
+      this.layer.opacity = v / 100;
       this.setDirty(true);
       this.render();
       this.scheduleThumb(this.frame);
@@ -2929,17 +3254,15 @@ export class Editor {
       const c = this.clip;
       if (c && c.frameId === this.frame.id) this.setDuration(Math.max(0.04, Math.round((c.offset + A.duration(c.audio)) * 100) / 100));
     });
-    on('#audioGain', 'input', e => {
+    this.showSlider.audioGain = linkSlider($('#audioGain'), $('#audioGainNum'), v => {
       const c = this.clip;
       if (!c) return;
       if (!this.gainPushed) { this.pushUndo(this.snapTracks()); this.gainPushed = true; }
-      c.audio = { ...c.audio, gain: +e.target.value / 100 };
-      $('#audioGainOut').textContent = e.target.value + '%';
+      c.audio = { ...c.audio, gain: v / 100 };
       this.wave.set(c.audio, this.wave.frameDur);
       this.trackView.draw();
       this.setDirty(true);
-    });
-    on('#audioGain', 'change', () => (this.gainPushed = false));
+    }, () => (this.gainPushed = false));
 
     // keyboard
     window.addEventListener('pointerdown', e => { this.audioFocus = !!e.target.closest?.('#audioPanel'); }, true);
@@ -2973,6 +3296,7 @@ export class Editor {
     if (this.playing && e.code !== 'Space') return;
 
     if (e.shiftKey && (k === 'h' || k === 'v')) { this.flip(k); return; }
+    if (e.shiftKey && k === 'r') { this.rotate90(1); return; }
     if (TOOL_KEYS[k]) { this.setTool(TOOL_KEYS[k]); return; }
     const nudge = e.shiftKey ? 10 : 1;
     const canNudge = this.tool === 'move' && this.layer.type === 'raster' && (this.floating || this.selection);
@@ -3010,9 +3334,9 @@ export class Editor {
   }
 
   setSize(v) {
-    this.size = clamp(v, 1, 300);
-    $('#sizeInput').value = this.size;
-    $('#sizeOut').textContent = this.size;
+    if (!this.toolSettings[this.tool] || this.tool === 'fill') return; // only painting tools have a size
+    this.size = clamp(Math.round(v), 1, SIZE_MAX);
+    this.showSlider.size(this.size);
     this.syncQuickBar();
     this.renderOverlay();
   }
@@ -3024,20 +3348,20 @@ export class Editor {
     $('#qbPrev').disabled = this.cur === 0;
     $('#qbNext').disabled = this.cur === this.frames.length - 1;
     $('#qbColor').style.background = this.color;
-    const sized = this.tool === 'brush' || this.tool === 'eraser';
+    const sized = PAINT_TOOLS.includes(this.tool);
     $('#qbSizeWrap').hidden = !sized;
-    if (sized) $('#qbSize').value = Math.round(Math.sqrt((this.size - 1) / 299) * 100); // finer control for small sizes
+    if (sized) $('#qbSize').value = Math.round(Math.sqrt(Math.min(1, (this.size - 1) / 299)) * 100); // finer control for small sizes
     $('#qbUndo').disabled = !this.undoStack?.length;
     $('#qbRedo').disabled = !this.redoStack?.length;
   }
 
   showShortcuts() {
     const rows = [
-      ['B / E / G / I', 'Brush / eraser / fill / eyedropper'], ['M / L / V / T', 'Rect / lasso / move / caption'],
+      ['B / A / E / G / I', 'Brush / spray can / eraser / fill / eyedropper'], ['M / L / V / T', 'Rect / lasso / move / caption'],
       ['[ / ]', 'Brush size'], ['Alt+click', 'Pick a color while painting'],
       ['Ctrl+Z / Ctrl+Y', 'Undo / redo'], ['Ctrl+S', 'Save (Ctrl+Shift+S: save as new)'],
       ['Ctrl+A / Ctrl+D', 'Select all / deselect'], ['Ctrl+C / X / V', 'Copy / cut / paste'],
-      ['Ctrl+Shift+C', 'Copy everything visible'], ['Shift+H / Shift+V', 'Flip horizontally / vertically'],
+      ['Ctrl+Shift+C', 'Copy everything visible'], ['Shift+H / Shift+V', 'Flip horizontally / vertically'], ['Shift+R', 'Rotate 90° clockwise'],
       ['Enter', 'Drop moved pixels'], ['Delete', 'Clear selection, caption or clip'],
       ['← → or , .', 'Previous / next frame'], ['Space', 'Play / stop'], ['H', 'Hand (pan) mode'],
       ['Ctrl+wheel', 'Zoom'], ['R', 'Record'], ['S', 'Split audio clip'], ['?', 'This list'],

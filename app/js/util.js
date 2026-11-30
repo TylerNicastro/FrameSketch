@@ -19,6 +19,36 @@ export function el(tag, props = {}, ...children) {
   return e;
 }
 
+/**
+ * Pair a range slider with a number box so a value can be typed. The box accepts anything in its
+ * own min / max, which may go past the slider's ends (the slider then just sits at its end).
+ * `set(v)` is called with the new value from either control; `onCommit()` when an edit ends.
+ * Returns `show(v)` to display a value in both without calling `set`.
+ */
+export function linkSlider(range, num, set, onCommit) {
+  const lo = () => (num.min === '' ? -Infinity : +num.min);
+  const hi = () => (num.max === '' ? Infinity : +num.max);
+  let cur = +range.value;
+  const show = v => {
+    cur = v;
+    range.value = v;
+    if (document.activeElement !== num) num.value = v;
+  };
+  range.addEventListener('input', () => { cur = +range.value; num.value = cur; set(cur); });
+  num.addEventListener('input', () => {
+    if (num.value === '' || !Number.isFinite(+num.value)) return; // half-typed; wait
+    cur = clamp(+num.value, lo(), hi());
+    range.value = cur;
+    set(cur);
+  });
+  num.addEventListener('change', () => { num.value = cur; onCommit?.(); });
+  num.addEventListener('blur', () => (num.value = cur));
+  num.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); num.blur(); } });
+  if (onCommit) range.addEventListener('change', () => onCommit());
+  show(cur);
+  return show;
+}
+
 export function escapeHtml(s) {
   return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 }
