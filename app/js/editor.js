@@ -1932,6 +1932,7 @@ export class Editor {
       if (inv) { to.push(inv); break; }
     }
     if (this.selCaption && !this.selectedCaption()) this.selCaption = null;
+    this.render(); // the drawing first, so a hiccup in the panels below can't leave it stale
     this.renderCaptionPanel();
     this.refreshQuickCaption();
     this.renderTimeline();
@@ -2202,6 +2203,7 @@ export class Editor {
       this.selCaption = null;
       this.cur = i;
     }
+    this.render(); // the drawing first, so a hiccup in the panels below can't leave it stale
     this.markActiveCard();
     this.refreshFrameUI();
     this.refreshAudio(true);
