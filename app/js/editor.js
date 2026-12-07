@@ -1366,7 +1366,7 @@ export class Editor {
 
   copy(cut = false, layers = this.selectedLayers()) {
     const multi = layers.length > 1;
-    if (!multi && this.layer.type !== 'raster') return;
+    if (!multi && this.layer.type !== 'raster') { toast('Pick a drawing layer (or select several layers) to copy.', true); return; }
     const c = makeCanvas(this.W, this.H);
     const g = ctx2d(c);
     if (multi) {
@@ -1401,7 +1401,8 @@ export class Editor {
     ctx2d(crop).drawImage(c, -x0, -y0);
     this.clipboard = { canvas: c, points: pts?.map(p => [...p]), sig: imageSig(crop) };
     this.lastCopy = 'image';
-    this.writeSystemClipboard(crop);
+    this.leftSinceCopy = false;
+    this.writeSystemClipboard(crop, this.clipboard);
     if (cut && multi) this.clearLayersPixels(layers.filter(l => l.type === 'raster'));
     else if (cut) this.clearSelectedPixels();
     toast(`${cut ? 'Cut' : 'Copied'}${multi ? ` ${layers.length} layers merged` : ''}${cut && multi && layers.some(l => l.type === 'caption') ? ' (captions are left in place)' : ''}`);
@@ -1428,11 +1429,18 @@ export class Editor {
     this.updateLayerThumbs();
   }
 
-  async writeSystemClipboard(canvas) {
-    try {
-      const blob = await new Promise(r => canvas.toBlob(r, 'image/png'));
-      await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
-    } catch { /* not allowed / unsupported: the internal clipboard still works */ }
+  /**
+   * Put the copy on the system clipboard. The write starts right away, inside the key press (browsers
+   * only allow it there), with the PNG still encoding. Until it lands the system clipboard still holds
+   * whatever was there before, so Ctrl+V uses the internal copy meanwhile (see onPaste).
+   */
+  writeSystemClipboard(canvas, entry) {
+    entry.pending = true;
+    const blob = new Promise((res, rej) => canvas.toBlob(b => (b ? res(b) : rej(new Error('PNG encoding failed'))), 'image/png'));
+    let write;
+    try { write = navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]); } catch (e) { write = Promise.reject(e); }
+    write.then(() => { entry.pending = false; },
+      () => { entry.pending = false; entry.internalOnly = true; /* not allowed / unsupported: the internal clipboard still works */ });
   }
 
   /** Handle a paste event (Ctrl+V or the browser's Paste): images, audio files or caption text. */
@@ -1446,6 +1454,9 @@ export class Editor {
     // our own audio clip: the system clipboard holds its marker text (or nothing, if writing it wasn't allowed)
     const ac = this.audioClipboard;
     if (ac && this.lastCopy === 'audio' && (text === ac.marker || (!files.length && !text))) return this.pasteAudioClip();
+    // our own image copy that hasn't reached the system clipboard (yet, or at all): what's there is older
+    const own = this.clipboard;
+    if (own && this.lastCopy === 'image' && (own.pending || (own.internalOnly && !this.leftSinceCopy))) return this.paste();
     const image = files.find(f => f.type.startsWith('image/'));
     const audio = files.find(isAudioFile);
     if (image) return this.pasteImageFile(image);
@@ -2016,6 +2027,12 @@ export class Editor {
     this.setActiveLayer(id);
   }
 
+  /** Select every layer (the active one stays active), so Ctrl+C copies the whole frame. */
+  selectAllLayers() {
+    this.extraLayers = new Set(this.layers.filter(l => l.id !== this.activeId).map(l => l.id));
+    this.renderLayers();
+  }
+
   /** The active layer plus any Ctrl/Shift-selected ones, bottom to top. */
   selectedLayers() {
     return this.layers.filter(l => l.id === this.activeId || this.extraLayers.has(l.id));
@@ -2130,7 +2147,7 @@ export class Editor {
           clips ? el('span', { class: 'badge', title: `${clips} audio clip${clips > 1 ? 's' : ''} start${clips > 1 ? '' : 's'} here`, textContent: '♪' + (clips > 1 ? ' ' + clips : '') }) : null,
           hasCaps ? el('span', { class: 'badge', textContent: 'CC' }) : null),
       );
-      card.addEventListener('click', () => this.goto(i));
+      card.addEventListener('click', () => { this.goto(i); this.selectAllLayers(); });
       card.addEventListener('dragstart', e => { this.dragFrom = i; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', String(i)); });
       card.addEventListener('dragover', e => {
         e.preventDefault();
@@ -3270,6 +3287,7 @@ export class Editor {
     window.addEventListener('pointerdown', e => { this.audioFocus = !!e.target.closest?.('#audioPanel'); }, true);
     window.addEventListener('keydown', e => this.onKey(e));
     window.addEventListener('keyup', e => { if (e.code === 'Space') this.spaceHeld = false; });
+    window.addEventListener('blur', () => { this.leftSinceCopy = true; }); // may have copied something in another app
     window.addEventListener('resize', () => this.renderOverlay());
   }
 
@@ -3387,19 +3405,17 @@ const isAudioFile = f => f.type.startsWith('audio/') || /\.(mp3|wav|ogg|oga|m4a|
 // ---------------------------------------------------------------------
 const SIG_N = 8;
 function sigSamples(src, w, h) {
-  const c = makeCanvas(w, h);
+  // copy just the sample pixels into a tiny canvas (reading back the whole image is slow on big frames)
+  const c = makeCanvas(SIG_N, SIG_N);
   const g = c.getContext('2d', { willReadFrequently: true });
-  g.drawImage(src, 0, 0);
-  const d = g.getImageData(0, 0, w, h).data;
-  const out = [];
+  g.imageSmoothingEnabled = false;
   for (let j = 0; j < SIG_N; j++) {
     for (let i = 0; i < SIG_N; i++) {
       const x = Math.floor((i + 0.5) * w / SIG_N), y = Math.floor((j + 0.5) * h / SIG_N);
-      const o = (y * w + x) * 4;
-      out.push(d[o], d[o + 1], d[o + 2], d[o + 3]);
+      g.drawImage(src, x, y, 1, 1, i, j, 1, 1);
     }
   }
-  return out;
+  return [...g.getImageData(0, 0, SIG_N, SIG_N).data];
 }
 function imageSig(canvas) {
   return { w: canvas.width, h: canvas.height, px: sigSamples(canvas, canvas.width, canvas.height) };
