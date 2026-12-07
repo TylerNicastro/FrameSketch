@@ -30,6 +30,7 @@ ID_RE = re.compile(r"^[a-z0-9]{6,40}$")
 MAX_BODY = 1024 * 1024 * 1024  # 1 GB
 EXPORTS_DIR = DATA_DIR / "exports"
 LIBRARY_FILE = DATA_DIR / "library.json"  # folders + custom order on the home screen
+CHARACTERS_FILE = DATA_DIR / "characters.json"  # Screentime's character list (shared by all projects)
 KEEP_EXPORTS = 10
 
 
@@ -307,6 +308,18 @@ class Handler(SimpleHTTPRequestHandler):
                     raise ApiError(HTTPStatus.BAD_REQUEST, "expected an object")
                 write_json(LIBRARY_FILE, b)
                 return None
+        if parts == ["characters"]:
+            if method == "GET":
+                try:
+                    return read_json(CHARACTERS_FILE)
+                except (OSError, ValueError):
+                    return {}
+            if method == "PUT":
+                b = self.body()
+                if not isinstance(b, dict):
+                    raise ApiError(HTTPStatus.BAD_REQUEST, "expected an object")
+                write_json(CHARACTERS_FILE, b)
+                return None
         if n == 0 or parts[0] != "projects":
             raise ApiError(HTTPStatus.NOT_FOUND, "unknown endpoint")
 
@@ -370,6 +383,21 @@ class Handler(SimpleHTTPRequestHandler):
             meta.update(id=nid, name=meta.get("name", "Project") + " (copy)", created=t, updated=t)
             write_json(PROJECTS_DIR / nid / "project.json", meta)
             return project_summary(nid)
+
+        # /api/projects/:pid/screentime (who's in each frame and who says what)
+        if n == 3 and parts[2] == "screentime":
+            f = project_dir(pid) / "screentime.json"
+            if method == "GET":
+                try:
+                    return read_json(f)
+                except (OSError, ValueError):
+                    return {}
+            if method == "PUT":
+                b = self.body()
+                if not isinstance(b, dict):
+                    raise ApiError(HTTPStatus.BAD_REQUEST, "expected an object")
+                write_json(f, b)
+                return None
 
         # /api/projects/:pid/saves
         if n == 3 and parts[2] == "saves" and method == "POST":

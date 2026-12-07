@@ -3433,6 +3433,47 @@ function sigMatches(sig, bmp) {
 }
 
 // ---------------------------------------------------------------------
+// drawing saved frames outside the editor (the Screentime view)
+// ---------------------------------------------------------------------
+let painter = null;
+/** Something with the editor's caption drawing, for a document of the given size. */
+function captionPainter(W, H) {
+  painter ||= Object.assign(Object.create(Editor.prototype), { measure: ctx2d(makeCanvas(1, 1)) });
+  painter.W = W;
+  painter.H = H;
+  return painter;
+}
+
+/**
+ * Draw one frame of a saved document (the stored format) onto a canvas of any size, captions
+ * included, as the editor shows it. `image(src)` resolves to a decoded image (pass a cached one).
+ */
+export async function drawSavedFrame(canvas, doc, frame, image = loadImage) {
+  const imgs = new Map();
+  await Promise.all(doc.layers.filter(l => l.type === 'raster' && l.visible !== false && frame.cels?.[l.id]).map(async l => {
+    try { imgs.set(l.id, await image(frame.cels[l.id])); } catch { /* corrupt cel */ }
+  }));
+  const g = ctx2d(canvas), s = canvas.width / doc.width;
+  g.setTransform(1, 0, 0, 1, 0, 0);
+  g.globalAlpha = 1;
+  g.clearRect(0, 0, canvas.width, canvas.height);
+  g.setTransform(s, 0, 0, s, 0, 0);
+  g.imageSmoothingQuality = 'high';
+  const bg = doc.background || '#ffffff';
+  if (bg !== 'transparent') { g.fillStyle = bg; g.fillRect(0, 0, doc.width, doc.height); }
+  const p = captionPainter(doc.width, doc.height);
+  for (const l of doc.layers) {
+    if (l.visible === false) continue;
+    const a = l.opacity ?? 1;
+    g.globalAlpha = a;
+    if (l.type === 'raster') { const im = imgs.get(l.id); if (im) g.drawImage(im, 0, 0); }
+    else p.drawCaptions(g, (frame.cels?.[l.id] || []).map(c => ({ ...CAPTION_STYLE, anchor: null, ...c })), a);
+  }
+  g.setTransform(1, 0, 0, 1, 0, 0);
+  g.globalAlpha = 1;
+}
+
+// ---------------------------------------------------------------------
 // text wrapping
 // ---------------------------------------------------------------------
 function wrapText(m, text, maxW) {

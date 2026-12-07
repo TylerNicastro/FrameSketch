@@ -36,6 +36,12 @@ const serverApi = {
   getLibrary: () => req('GET', '/library'),
   setLibrary: lib => req('PUT', '/library', lib),
 
+  /** Screentime: the character list (shared by every project) and each project's markings. */
+  getCharacters: () => req('GET', '/characters'),
+  setCharacters: cast => req('PUT', '/characters', cast),
+  getScreentime: pid => req('GET', `/projects/${pid}/screentime`),
+  setScreentime: (pid, rec) => req('PUT', `/projects/${pid}/screentime`, rec),
+
   /** Save a file under data/exports and put it on the OS clipboard (server only). */
   async copyFile(name, blob) {
     const r = await fetch('api/export?name=' + encodeURIComponent(name), { method: 'POST', body: blob });
@@ -97,8 +103,9 @@ const metaOf = s => ({ id: s.id, name: s.name, created: s.created, updated: s.up
 const notFound = what => new Error(`${what} not found`);
 
 async function summary(ps, ss, pid) {
-  const p = await done(ps.get(pid));
-  if (!p) throw notFound('project');
+  const stored = await done(ps.get(pid));
+  if (!stored) throw notFound('project');
+  const { screentime, ...p } = stored; // fetched on its own with getScreentime
   const saves = (await done(ss.index('pid').getAll(pid))).map(metaOf).sort((a, b) => (b.updated || 0) - (a.updated || 0));
   return { ...p, saves };
 }
@@ -199,6 +206,20 @@ const localApi = {
   }),
   getLibrary: () => tx(['meta'], 'readonly', m => done(m.get('library'))).then(l => l || {}),
   setLibrary: lib => tx(['meta'], 'readwrite', m => { m.put(lib, 'library'); }),
+  getCharacters: () => tx(['meta'], 'readonly', m => done(m.get('characters'))).then(c => c || {}),
+  setCharacters: cast => tx(['meta'], 'readwrite', m => { m.put(cast, 'characters'); }),
+  // kept on the project's record, so it's copied and deleted along with the project
+  getScreentime: pid => tx(['projects'], 'readonly', async ps => {
+    const p = await done(ps.get(pid));
+    if (!p) throw notFound('project');
+    return p.screentime || {};
+  }),
+  setScreentime: (pid, rec) => tx(['projects'], 'readwrite', async ps => {
+    const p = await done(ps.get(pid));
+    if (!p) throw notFound('project');
+    p.screentime = rec;
+    ps.put(p);
+  }),
   copyFile: null,
 };
 

@@ -3,6 +3,8 @@
 // file, "<name>.fsk". It can be shared (phone share sheet: AirDrop, Messages, Drive, Discord…),
 // downloaded, or turned into text ("FSK1:" + base64) to paste anywhere. Import accepts all of
 // these, plus the older uncompressed .framesketch.json backups.
+// The project's Screentime markings travel with it, along with the characters they name.
+import * as C from './characters.js';
 
 export const FORMAT = 'framesketch-project';
 const TEXT_PREFIX = 'FSK1:';
@@ -38,7 +40,20 @@ export async function collectProject(api, p, onProgress) {
     const full = await api.getSave(p.id, s.id);
     saves.push({ name: s.name, created: s.created, updated: s.updated, doc: full.doc });
   }
-  return { format: FORMAT, version: 1, exported: Date.now(), name: p.name, width: p.width, height: p.height, background: p.background, saves };
+  const out = { format: FORMAT, version: 1, exported: Date.now(), name: p.name, width: p.width, height: p.height, background: p.background, saves };
+  const st = await api.getScreentime(p.id).catch(() => null);
+  if (st?.frames && Object.keys(st.frames).length) {
+    out.screentime = st;
+    // the characters it names, so the other device can add the ones it doesn't have
+    const cast = C.normalize(await api.getCharacters().catch(() => ({})));
+    const used = new Set();
+    for (const e of Object.values(st.frames)) {
+      Object.keys(e?.cast || {}).forEach(id => used.add(id));
+      (e?.who || []).forEach(id => id && used.add(id));
+    }
+    out.characters = Object.fromEntries([...used].filter(id => cast.chars[id]).map(id => [id, { name: cast.chars[id].name, color: cast.chars[id].color }]));
+  }
+  return out;
 }
 
 /** Pack to bytes (gzip when the browser can, plain JSON otherwise). */
@@ -82,6 +97,11 @@ export async function importProject(api, data) {
   const p = await api.createProject(data.name || 'Imported project', saves[0].doc);
   await api.renameSave(p.id, p.saves[0].id, saves[0].name || 'Save 1');
   for (const s of saves.slice(1)) await api.createSave(p.id, s.name || 'Save', s.doc);
+  if (data.screentime && typeof data.screentime === 'object') {
+    await api.setScreentime(p.id, data.screentime);
+    const merged = C.merge(C.normalize(await api.getCharacters().catch(() => ({}))), data.characters);
+    if (merged) await api.setCharacters(merged);
+  }
   return api.getProject(p.id);
 }
 

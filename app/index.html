@@ -54,6 +54,7 @@
       <div class="panel-head">
         <h2 id="savesTitle">Saves</h2>
         <div class="row-actions" id="projectActions" hidden>
+          <button id="btnScreentime" title="Mark which characters are in each frame and who says what, and see everyone's screen time and dialogue stats">Screentime</button>
           <button id="btnBackupProject" title="Save this project with all its saves as one file (or text) to open on another device">Export</button>
           <button id="btnRenameProject">Rename</button>
           <button id="btnMoveProject" title="Move to another folder">Move&hellip;</button>
@@ -61,6 +62,7 @@
           <button id="btnDeleteProject" class="danger">Delete</button>
         </div>
         <div class="row-actions" id="folderActions" hidden>
+          <button id="btnFolderScreentime" title="Screen time and dialogue stats for every project in this folder">Screentime</button>
           <button id="btnRenameFolder">Rename</button>
           <button id="btnMoveFolder" title="Move to another folder">Move&hellip;</button>
           <button id="btnDeleteFolder" class="danger" title="Delete the folder; what's inside moves up a level">Delete</button>
@@ -309,6 +311,71 @@
       </div>
     </div>
   </footer>
+</section>
+
+<!-- ================= SCREENTIME ================= -->
+<section id="screentime" class="screen" hidden>
+  <header class="topbar">
+    <button id="stBack" title="Back">&larr; Back</button>
+    <div class="doc-title"><strong id="stTitle"></strong> <span class="muted" id="stSub"></span></div>
+    <label class="st-save-pick" id="stSaveWrap" title="Which save's frames to show. The markings belong to the project, so frames shared by several saves keep them.">Save <select id="stSave"></select></label>
+    <div class="seg" id="stTabs">
+      <button data-tab="frames" title="Mark who is in each frame and who says what">Frames</button>
+      <button data-tab="stats" title="Screen time and dialogue stats">Stats</button>
+    </div>
+    <span class="spacer"></span>
+    <span class="muted" id="stProgress"></span>
+    <span class="save-state" id="stSaveState"></span>
+    <button id="stHelp" class="ghost" title="How Screentime works and its shortcuts">?</button>
+  </header>
+  <div class="st-body">
+    <main class="st-main" id="stFramesPane">
+      <div class="st-detail">
+        <div class="st-view-wrap"><canvas id="stView"></canvas></div>
+        <div class="st-side-info">
+          <div class="st-nav">
+            <button id="stPrev" title="Previous frame (&larr;)">&#9664;</button>
+            <span id="stFrameNo" class="st-frame-no"></span>
+            <button id="stNext" title="Next frame (&rarr;)">&#9654;</button>
+            <span class="spacer"></span>
+            <button id="stDone" title="Mark this frame done">Mark done</button>
+            <button id="stDoneNext" class="primary" title="Mark done and go to the next frame (Enter)">Done &amp; next</button>
+          </div>
+          <div class="st-nav">
+            <button id="stCopyPrev" title="Put the same characters in this frame as in the previous one (P)">Same cast as previous</button>
+            <button id="stNextTodo" title="Go to the next frame that isn't done (N)">Next unfinished &#9654;</button>
+          </div>
+          <div id="stStale" class="st-stale" hidden>The captions changed since this frame was marked. Speakers were carried over where the words match: check them, then mark it done.</div>
+          <div class="st-dialogue">
+            <div class="st-dlg-head"><h3>Dialogue</h3><span class="muted small" id="stDlgHint"></span></div>
+            <div class="st-words" id="stWords"></div>
+            <div class="st-speakers" id="stSpeakers"></div>
+          </div>
+        </div>
+      </div>
+      <div class="st-grid" id="stGrid"></div>
+    </main>
+    <main class="st-main st-stats" id="stStatsPane" hidden></main>
+    <aside class="st-side" id="stSide">
+      <div class="panel-head">
+        <h3>Characters</h3>
+        <div class="btn-row tight">
+          <button id="stAddChar" title="New character (inside the selected folder)">+ Character</button>
+          <button id="stAddFolder" title="New folder (inside the selected folder)">+ Folder</button>
+        </div>
+      </div>
+      <input type="text" id="stFilter" placeholder="Find a character&hellip;" spellcheck="false">
+      <ul id="stChars" class="item-list tree st-chars"></ul>
+      <p id="stCharsEmpty" class="muted small empty" hidden></p>
+      <div class="btn-row tight" id="stCharActions">
+        <button id="stRename" title="Rename (F2 or double-click)">Rename</button>
+        <button id="stColor" title="Change the character's color">Color</button>
+        <button id="stMove" title="Move to another folder">Move&hellip;</button>
+        <button id="stDelete" class="danger">Delete</button>
+      </div>
+      <p class="muted small st-legend">&#9745; in the frame &middot; <b>&frac12;</b> only partly in it &middot; &#128172; speaker: click to give them the frame's unassigned words, then click or drag across words. Characters are shared by every project.</p>
+    </aside>
+  </div>
 </section>
 
 <!-- modal -->

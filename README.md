@@ -144,6 +144,26 @@ re-wraps to the new width and stays centered inside (*Auto size* fits the box to
 *Apply style to all frames* gives every caption on the layer the same look and spot;
 *Copy to next frame* carries a caption forward.
 
+**Screentime** – select a project and press **Screentime** (next to Export) to go through its
+frames without editing them. In the sidebar, tick the characters in each frame, or press **½** for
+someone only partly in it. A frame's dialogue is its captions: press **💬** next to a character to
+give them the words that have no speaker yet, then click or drag across words to give a line's words
+to different speakers (Shift+💬 gives them every word; right-click clears a word). **Done & next**
+(Enter) marks the frame and moves on; **Same cast as previous** (P) copies the last frame's
+characters. Number keys 1–9 tick the characters numbered in the list (Shift = partly, Alt = speaker).
+The **Stats** tab works everything out as you go: each character's screen time (with % of the
+runtime and the time partly in frame), frames, dialogue frames, sentences, words, characters spoken,
+speaking time and speed (words per minute), with a pie of who has the screen time (or the words).
+You choose whether a frame someone is only partly in counts fully, half or not at all. Speaking
+time splits each frame's time between its speakers by how much of the text each one says.
+Characters are shared by every project and can be added, renamed, recolored, put in folders,
+dragged and deleted. The markings belong to the project (by frame), so every save with the same
+frames shares them. If a caption changes later, its speakers carry over where the words match
+and the frame is flagged to check again. A folder's **Screentime** button shows how far each of
+its projects (subfolders included) has got. Once every project is done, it shows the stats for the
+whole folder (each project's latest save) with a column for how many projects each character is in.
+Export / Import carry a project's markings and the characters they name.
+
 ## Shortcuts
 
 | Key | Action | Key | Action |
@@ -161,8 +181,9 @@ re-wraps to the new width and stays centered inside (*Auto size* fits the box to
 ## Storage & git
 
 Projects are saved to `data/projects/<project-id>/` as `project.json` plus one
-JSON file per save (drawings embedded as PNG, audio as WAV). Folders and the custom order are in
-`data/library.json`. `data/` is in
+JSON file per save (drawings embedded as PNG, audio as WAV), plus `screentime.json` for its
+Screentime markings. Folders and the custom order are in `data/library.json`, and Screentime's
+characters in `data/characters.json`. `data/` is in
 `.gitignore` so the repository tracks only the app; remove that line if you
 want to commit your artwork too (Git LFS is a good fit for large saves).
 
@@ -174,6 +195,9 @@ app/index.html   UI markup
 app/styles.css   Styles
 app/js/main.js   Project manager (home screen)
 app/js/library.js Folders, custom order and sorting for the home screen
+app/js/screentime.js Screentime: who is in each frame and who says what, stats, folder totals
+app/js/screenstats.js Screentime's counting (no page code)
+app/js/characters.js Screentime's character list (shared by all projects, with folders)
 app/js/editor.js Drawing, layers, frames, captions, playback
 app/js/audio.js  Mic recording, audio import, WAV encode/decode, playback, waveform editor
 app/js/tracks.js Multi-track audio view

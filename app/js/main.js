@@ -3,6 +3,7 @@ import * as T from './transfer.js';
 import { api } from './api.js';
 import * as L from './library.js';
 import { Editor, newDoc } from './editor.js';
+import { Screentime } from './screentime.js';
 
 const state = { projects: [], selected: null, selFolder: null, lib: L.normalize(null, []).lib };
 
@@ -30,7 +31,14 @@ const editor = new Editor({
   },
 });
 
-window.frameSketch = { editor, state, view, api, refresh }; // handy from the browser console
+const screentime = new Screentime({
+  onBack: async () => {
+    $('#home').hidden = false;
+    await refresh();
+  },
+});
+
+window.frameSketch = { editor, screentime, state, view, api, refresh }; // handy from the browser console
 
 window.addEventListener('beforeunload', e => {
   if (!$('#editor').hidden && editor.dirty) { e.preventDefault(); e.returnValue = ''; }
@@ -465,6 +473,16 @@ window.addEventListener('keydown', e => {
   else if (e.key === 'ArrowRight' && state.selFolder) toggleFolder(state.selFolder, true);
   else if (e.key === 'ArrowLeft' && state.selFolder) toggleFolder(state.selFolder, false);
 });
+
+const openScreentime = run(async () => {
+  const p = state.projects.find(x => x.id === state.selected);
+  if (p) await screentime.openProject(p);
+});
+const openFolderScreentime = run(async () => {
+  if (state.selFolder && state.lib.folders[state.selFolder]) await screentime.openFolder(state.selFolder, state.lib, state.projects);
+});
+$('#btnScreentime').addEventListener('click', openScreentime);
+$('#btnFolderScreentime').addEventListener('click', openFolderScreentime);
 
 $('#btnNewProject').addEventListener('click', newProject);
 $('#btnRenameProject').addEventListener('click', renameProject);
