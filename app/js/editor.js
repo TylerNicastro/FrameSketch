@@ -2537,7 +2537,7 @@ export class Editor {
       this.stretchBuf = this.stretchedBuffer(this.playRate);
     }
     const { starts } = this.timing();
-    const first = this.cur === this.frames.length - 1 && this.frames.length > 1 ? 0 : this.cur;
+    const first = this.cur;
     this.playSources = new Set();
     this.trackGains = new Map();
     for (const t of this.tracks) {
