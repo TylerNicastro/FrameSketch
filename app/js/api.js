@@ -42,6 +42,10 @@ const serverApi = {
   getScreentime: pid => req('GET', `/projects/${pid}/screentime`),
   setScreentime: (pid, rec) => req('PUT', `/projects/${pid}/screentime`, rec),
 
+  /** Collages: every folder's, in one list (see collage.js). */
+  getCollages: () => req('GET', '/collages'),
+  setCollages: store => req('PUT', '/collages', store),
+
   /** Save a file under data/exports and put it on the OS clipboard (server only). */
   async copyFile(name, blob) {
     const r = await fetch('api/export?name=' + encodeURIComponent(name), { method: 'POST', body: blob });
@@ -208,6 +212,8 @@ const localApi = {
   setLibrary: lib => tx(['meta'], 'readwrite', m => { m.put(lib, 'library'); }),
   getCharacters: () => tx(['meta'], 'readonly', m => done(m.get('characters'))).then(c => c || {}),
   setCharacters: cast => tx(['meta'], 'readwrite', m => { m.put(cast, 'characters'); }),
+  getCollages: () => tx(['meta'], 'readonly', m => done(m.get('collages'))).then(c => c || {}),
+  setCollages: store => tx(['meta'], 'readwrite', m => { m.put(store, 'collages'); }),
   // kept on the project's record, so it's copied and deleted along with the project
   getScreentime: pid => tx(['projects'], 'readonly', async ps => {
     const p = await done(ps.get(pid));

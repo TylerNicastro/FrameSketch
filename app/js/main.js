@@ -4,8 +4,9 @@ import { api } from './api.js';
 import * as L from './library.js';
 import { Editor, newDoc } from './editor.js';
 import { Screentime } from './screentime.js';
+import * as CL from './collage.js';
 
-const state = { projects: [], selected: null, selFolder: null, lib: L.normalize(null, []).lib };
+const state = { projects: [], selected: null, selFolder: null, lib: L.normalize(null, []).lib, collages: CL.normalize(null) };
 
 // how the list is shown: a per-device preference, not part of any project
 const VIEW_KEY = 'framesketch.home';
@@ -38,7 +39,14 @@ const screentime = new Screentime({
   },
 });
 
-window.frameSketch = { editor, screentime, state, view, api, refresh }; // handy from the browser console
+const collage = new CL.Collage({
+  onBack: async () => {
+    $('#home').hidden = false;
+    await refresh();
+  },
+});
+
+window.frameSketch = { editor, screentime, collage, state, view, api, refresh }; // handy from the browser console
 
 window.addEventListener('beforeunload', e => {
   if (!$('#editor').hidden && editor.dirty) { e.preventDefault(); e.returnValue = ''; }
@@ -48,7 +56,9 @@ window.addEventListener('beforeunload', e => {
 async function refresh() {
   let stored = {};
   try {
-    [state.projects, stored] = await Promise.all([api.listProjects(), api.getLibrary().catch(() => ({}))]);
+    let col;
+    [state.projects, stored, col] = await Promise.all([api.listProjects(), api.getLibrary().catch(() => ({})), api.getCollages().catch(() => ({}))]);
+    state.collages = CL.normalize(col);
   } catch (e) {
     toast((api.mode === 'server' ? 'Could not reach the FrameSketch server: ' : 'Could not read projects from this browser: ') + e.message, true);
     state.projects = [];
@@ -162,6 +172,7 @@ function render() {
     $('#saveEmpty').textContent = n
       ? `${plural(n, 'project')} inside${node.duration ? `, ${fmtLen(node.duration)} in total` : ''}. New projects and folders go into this folder.`
       : 'This folder is empty. Drag projects onto it, or create a new project while it is selected.';
+    renderCollages();
     return;
   }
   $('#saveEmpty').textContent = p ? 'This project has no saves.' : 'Select a project to see its saves.';
@@ -182,6 +193,28 @@ function render() {
     sl.append(li);
   });
   sl.append(el('li', { class: 'muted', onclick: () => newBlankSave(p) }, '+ New blank save'));
+}
+
+/** The selected folder's collages, in the right-hand list. */
+function renderCollages() {
+  const sl = $('#saveList');
+  const list = CL.forFolder(state.collages, state.selFolder);
+  if (list.length) sl.append(el('li', { class: 'list-head' }, el('h3', { textContent: 'Collages' })));
+  for (const c of list) {
+    const li = el('li', { class: 'collage-row' },
+      c.thumb ? el('img', { class: 'cl-thumb', src: c.thumb, alt: '' }) : el('span', { class: 'cl-thumb none', textContent: '▦' }),
+      el('div', { class: 'grow' },
+        el('div', { class: 'name', textContent: c.name }),
+        el('div', { class: 'meta', textContent: `${plural(c.frames.length, 'frame')} · edited ${timeAgo(c.updated)}` })),
+      el('div', { class: 'row-actions' },
+        el('button', { class: 'primary', textContent: 'Open', onclick: e => { e.stopPropagation(); openCollage(c.id); } }),
+        el('button', { textContent: 'Rename', onclick: e => { e.stopPropagation(); renameCollage(c); } }),
+        el('button', { textContent: 'Duplicate', onclick: e => { e.stopPropagation(); duplicateCollage(c); } }),
+        el('button', { class: 'danger', textContent: 'Delete', onclick: e => { e.stopPropagation(); deleteCollage(c); } })));
+    li.addEventListener('dblclick', () => openCollage(c.id));
+    sl.append(li);
+  }
+  sl.append(el('li', { class: 'muted', title: 'Pick frames from the projects in this folder and put them together in one picture', onclick: () => newCollage() }, '+ New collage'));
 }
 
 // ---------------------------------------------------------------------
@@ -330,9 +363,50 @@ const deleteFolder = run(async () => {
   const parent = L.parentOf(state.lib, L.fref(id));
   const where = parent && parent !== L.ROOT ? `"${state.lib.folders[parent].name}"` : 'the top level';
   const inside = state.lib.order[id]?.length || 0;
-  if (inside && !await confirmModal('Delete folder', `Delete the folder "${f.name}"? Nothing inside is deleted: its ${plural(inside, 'item')} move to ${where}.`, 'Delete folder')) return;
+  const cols = CL.forFolder(state.collages, id).length;
+  const msg = (inside ? `Delete the folder "${f.name}"? No projects are deleted: its ${plural(inside, 'item')} move to ${where}.` : `Delete the folder "${f.name}"?`)
+    + (cols ? ` Its ${plural(cols, 'collage')} ${cols === 1 ? 'is' : 'are'} deleted with it.` : '');
+  if ((inside || cols) && !await confirmModal('Delete folder', msg, 'Delete folder')) return;
   state.selFolder = null;
   await setLib(L.deleteFolder(state.lib, id));
+  if (cols) await setCollages(CL.removeFolder(state.collages, id));
+});
+
+// ---------------------------------------------------------------------
+// collages (each belongs to a folder)
+async function setCollages(store) {
+  state.collages = store;
+  render();
+  await api.setCollages(store);
+}
+
+const openCollage = run(async id => {
+  await collage.open(id, state.lib, state.projects);
+});
+
+const newCollage = run(async () => {
+  const fid = state.selFolder;
+  if (!fid || !state.lib.folders[fid]) return;
+  const name = await promptModal('New collage', 'Collage name', `Collage ${CL.forFolder(state.collages, fid).length + 1}`);
+  if (!name) return;
+  const { store, id } = CL.create(state.collages, fid, name);
+  await setCollages(store);
+  await openCollage(id);
+});
+
+const renameCollage = run(async c => {
+  const name = await promptModal('Rename collage', 'Collage name', c.name);
+  if (name) await setCollages(CL.rename(state.collages, c.id, name));
+});
+
+const duplicateCollage = run(async c => {
+  const { store, id } = CL.duplicate(state.collages, c.id);
+  if (id) { await setCollages(store); toast(`Duplicated as "${store.items[id].name}"`); }
+});
+
+const deleteCollage = run(async c => {
+  if (!await confirmModal('Delete collage', `Delete the collage "${c.name}"? The frames in it aren't touched. This can't be undone.`)) return;
+  await setCollages(CL.remove(state.collages, c.id));
 });
 
 /** "Move to…" dialog: pick a folder (works without dragging, e.g. on small phones). */
@@ -483,6 +557,7 @@ const openFolderScreentime = run(async () => {
 });
 $('#btnScreentime').addEventListener('click', openScreentime);
 $('#btnFolderScreentime').addEventListener('click', openFolderScreentime);
+$('#btnNewCollage').addEventListener('click', () => newCollage());
 
 $('#btnNewProject').addEventListener('click', newProject);
 $('#btnRenameProject').addEventListener('click', renameProject);

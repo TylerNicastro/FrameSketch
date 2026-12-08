@@ -63,6 +63,7 @@
         </div>
         <div class="row-actions" id="folderActions" hidden>
           <button id="btnFolderScreentime" title="Screen time and dialogue stats for every project in this folder">Screentime</button>
+          <button id="btnNewCollage" title="Pick frames from the projects in this folder and put them together in one picture">+ Collage</button>
           <button id="btnRenameFolder">Rename</button>
           <button id="btnMoveFolder" title="Move to another folder">Move&hellip;</button>
           <button id="btnDeleteFolder" class="danger" title="Delete the folder; what's inside moves up a level">Delete</button>
@@ -374,6 +375,120 @@
         <button id="stDelete" class="danger">Delete</button>
       </div>
       <p class="muted small st-legend">&#9745; in the frame &middot; <b>&frac12;</b> only partly in it &middot; &#128172; speaker: click to give them the frame's unassigned words, then click or drag across words. Characters are shared by every project.</p>
+    </aside>
+  </div>
+</section>
+
+<!-- ================= COLLAGE ================= -->
+<section id="collage" class="screen" hidden>
+  <header class="topbar">
+    <button id="clBack" title="Back to the projects">&larr; Projects</button>
+    <div class="doc-title"><strong id="clTitle"></strong> <button id="clRename" class="ghost small-btn" title="Rename this collage">&#9998;</button> <span class="muted" id="clSub"></span></div>
+    <div class="seg" id="clTabs">
+      <button data-tab="pick" title="Choose the frames that go in the collage">Pick frames</button>
+      <button data-tab="collage" title="See the collage, arrange it and copy or save it">Collage</button>
+    </div>
+    <span class="spacer"></span>
+    <span class="muted" id="clCount"></span>
+    <span class="save-state" id="clSaveState"></span>
+    <button id="clHelp" class="ghost" title="How collages work">?</button>
+  </header>
+  <div class="st-body">
+    <main class="st-main" id="clPickPane">
+      <div class="cl-bar">
+        <div class="seg" id="clShow">
+          <button data-show="all" title="Every frame that matches the scenes and characters ticked on the right">Matching frames</button>
+          <button data-show="sel" title="Only the frames in the collage">Selected</button>
+        </div>
+        <span class="muted" id="clShown"></span>
+        <span class="spacer"></span>
+        <button id="clSelAll" title="Put every frame shown here in the collage (Ctrl+A)">Select all shown</button>
+        <button id="clSelNone" title="Take every frame shown here out of the collage">Deselect shown</button>
+        <button id="clCcOn" title="Show the captions on every frame shown here">Captions on</button>
+        <button id="clCcOff" title="Hide the captions on every frame shown here">Captions off</button>
+        <button id="clToCollage" class="primary" title="See the collage">Make collage &#9654;</button>
+      </div>
+      <div id="clGrid" class="cl-grid"></div>
+    </main>
+    <aside class="st-side cl-side" id="clPickSide">
+      <div class="cl-filter">
+        <div class="panel-head">
+          <h3>Scenes</h3>
+          <div class="btn-row tight"><button id="clScenesAll">All</button><button id="clScenesNone">None</button></div>
+        </div>
+        <ul id="clScenes" class="cl-checks"></ul>
+      </div>
+      <div class="cl-filter">
+        <div class="panel-head">
+          <h3>Characters</h3>
+          <div class="btn-row tight"><button id="clCharsNone" title="Untick every character (shows frames with anyone in them)">Clear</button></div>
+        </div>
+        <div class="seg cl-match" id="clMatch" title="With several characters ticked: frames with any of them, or only frames with all of them">
+          <button data-match="any">Any of them</button>
+          <button data-match="all">All of them</button>
+        </div>
+        <ul id="clChars" class="cl-checks"></ul>
+        <p id="clCharsEmpty" class="muted small" hidden>No characters are marked in these scenes yet. Mark who is in each frame with Screentime to pick frames by character.</p>
+      </div>
+      <p class="muted small">Click a frame to add it to the collage or take it out (Shift+click for a run of frames). <b>CC</b> shows or hides its captions.</p>
+    </aside>
+
+    <main class="st-main cl-main" id="clCollagePane" hidden>
+      <div class="cl-stage" id="clStage">
+        <div class="cl-preview" id="clPreviewWrap">
+          <canvas id="clPreview"></canvas>
+          <div id="clOverlay" class="cl-overlay"></div>
+        </div>
+        <div id="clEmpty" class="cl-empty" hidden>
+          <p>No frames in this collage yet.</p>
+          <button class="primary" id="clGoPick">Pick frames</button>
+        </div>
+      </div>
+      <p class="muted small cl-info" id="clInfo"></p>
+    </main>
+    <aside class="st-side cl-side" id="clCollageSide" hidden>
+      <h3>Layout</h3>
+      <button id="clShuffle" title="Try another good arrangement of the same frames (S)">&#128256; Shuffle layout</button>
+      <label class="cl-field">Shape
+        <select id="clShape">
+          <option value="auto">Automatic</option>
+          <option value="wide">Wide (16:9)</option>
+          <option value="square">Square</option>
+          <option value="portrait">Portrait (4:5)</option>
+          <option value="tall">Tall (9:16)</option>
+        </select>
+      </label>
+      <label class="cl-field">Spacing
+        <select id="clGap">
+          <option value="0">None</option>
+          <option value="6">Thin</option>
+          <option value="12">Medium</option>
+          <option value="24">Wide</option>
+        </select>
+      </label>
+      <label class="check"><input type="checkbox" id="clRound"> Rounded corners</label>
+      <div class="cl-field">Background
+        <div class="cl-swatches" id="clSwatches">
+          <button data-bg="#16181d" title="Dark" style="--c:#16181d"></button>
+          <button data-bg="#000000" title="Black" style="--c:#000000"></button>
+          <button data-bg="#ffffff" title="White" style="--c:#ffffff"></button>
+          <button data-bg="#f4efe6" title="Paper" style="--c:#f4efe6"></button>
+          <input type="color" id="clBg" title="Any color">
+        </div>
+      </div>
+      <p class="muted small">Point at a frame in the collage: <b>&#9733;</b> makes it bigger, <b>CC</b> shows its captions, <b>&#10005;</b> takes it out.</p>
+      <h3>Image</h3>
+      <label class="cl-field">Width
+        <select id="clSize">
+          <option value="1200">1200 px</option>
+          <option value="2400">2400 px</option>
+          <option value="3600">3600 px</option>
+          <option value="4800">4800 px</option>
+        </select>
+      </label>
+      <button id="clCopy" class="primary" title="Copy the collage as an image, ready to paste anywhere (Ctrl+C)">Copy image</button>
+      <button id="clSaveImg" title="Download the collage as a PNG (Ctrl+S)">Save image</button>
+      <button id="clShare" title="Send the image with the share sheet" hidden>Share&hellip;</button>
     </aside>
   </div>
 </section>

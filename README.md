@@ -164,6 +164,20 @@ its projects (subfolders included) has got. Once every project is done, it shows
 whole folder (each project's latest save) with a column for how many projects each character is in.
 Export / Import carry a project's markings and the characters they name.
 
+**Collages** – select a folder and press **+ Collage** (or **+ New collage** in its list) and name
+it. **Pick frames** shows every frame of the folder's projects (its scenes, subfolders included),
+scene by scene. Tick scenes and characters on the right to narrow them down: frames with *any* of
+the ticked characters, or only frames with *all* of them (who is in a frame comes from Screentime).
+Click frames to put them in the collage (Shift+click for a run), and press **CC** on a frame to show
+or hide its captions. The **Collage** tab lays the chosen frames out together in story order, each
+whole at its own shape, some bigger and some smaller so they fit neatly. **Shuffle layout** (S)
+tries other good arrangements, **★** on a frame makes it bigger and **✕** takes it out; shape,
+spacing, rounded corners and background are on the right. **Copy image** (Ctrl+C) puts it on the
+clipboard to paste anywhere, **Save image** (Ctrl+S) downloads a PNG, and **Share…** opens the
+share sheet on phones. A folder keeps all its collages, with a small picture of each: open one to
+change it, or rename, duplicate or delete it. They follow later edits to the drawings (each
+project's latest save). Deleting a folder deletes its collages.
+
 ## Shortcuts
 
 | Key | Action | Key | Action |
@@ -183,7 +197,7 @@ Export / Import carry a project's markings and the characters they name.
 Projects are saved to `data/projects/<project-id>/` as `project.json` plus one
 JSON file per save (drawings embedded as PNG, audio as WAV), plus `screentime.json` for its
 Screentime markings. Folders and the custom order are in `data/library.json`, and Screentime's
-characters in `data/characters.json`. `data/` is in
+characters in `data/characters.json`. Every folder's collages are in `data/collages.json`. `data/` is in
 `.gitignore` so the repository tracks only the app; remove that line if you
 want to commit your artwork too (Git LFS is a good fit for large saves).
 
@@ -198,6 +212,8 @@ app/js/library.js Folders, custom order and sorting for the home screen
 app/js/screentime.js Screentime: who is in each frame and who says what, stats, folder totals
 app/js/screenstats.js Screentime's counting (no page code)
 app/js/characters.js Screentime's character list (shared by all projects, with folders)
+app/js/collage.js Collages: picking a folder's frames, the collage screen, the stored list
+app/js/collagelayout.js Collage layouts (no page code)
 app/js/editor.js Drawing, layers, frames, captions, playback
 app/js/audio.js  Mic recording, audio import, WAV encode/decode, playback, waveform editor
 app/js/tracks.js Multi-track audio view

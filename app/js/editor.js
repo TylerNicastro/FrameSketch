@@ -3447,8 +3447,9 @@ function captionPainter(W, H) {
 /**
  * Draw one frame of a saved document (the stored format) onto a canvas of any size, captions
  * included, as the editor shows it. `image(src)` resolves to a decoded image (pass a cached one).
+ * `captions: false` leaves the caption layers out.
  */
-export async function drawSavedFrame(canvas, doc, frame, image = loadImage) {
+export async function drawSavedFrame(canvas, doc, frame, image = loadImage, { captions = true } = {}) {
   const imgs = new Map();
   await Promise.all(doc.layers.filter(l => l.type === 'raster' && l.visible !== false && frame.cels?.[l.id]).map(async l => {
     try { imgs.set(l.id, await image(frame.cels[l.id])); } catch { /* corrupt cel */ }
@@ -3467,7 +3468,7 @@ export async function drawSavedFrame(canvas, doc, frame, image = loadImage) {
     const a = l.opacity ?? 1;
     g.globalAlpha = a;
     if (l.type === 'raster') { const im = imgs.get(l.id); if (im) g.drawImage(im, 0, 0); }
-    else p.drawCaptions(g, (frame.cels?.[l.id] || []).map(c => ({ ...CAPTION_STYLE, anchor: null, ...c })), a);
+    else if (captions) p.drawCaptions(g, (frame.cels?.[l.id] || []).map(c => ({ ...CAPTION_STYLE, anchor: null, ...c })), a);
   }
   g.setTransform(1, 0, 0, 1, 0, 0);
   g.globalAlpha = 1;

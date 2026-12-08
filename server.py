@@ -31,6 +31,7 @@ MAX_BODY = 1024 * 1024 * 1024  # 1 GB
 EXPORTS_DIR = DATA_DIR / "exports"
 LIBRARY_FILE = DATA_DIR / "library.json"  # folders + custom order on the home screen
 CHARACTERS_FILE = DATA_DIR / "characters.json"  # Screentime's character list (shared by all projects)
+COLLAGES_FILE = DATA_DIR / "collages.json"  # every folder's collages
 KEEP_EXPORTS = 10
 
 
@@ -296,29 +297,19 @@ class Handler(SimpleHTTPRequestHandler):
         n = len(parts)
         if parts == ["export"] and method == "POST":
             return self.export_file()
-        if parts == ["library"]:
+        single = {"library": LIBRARY_FILE, "characters": CHARACTERS_FILE, "collages": COLLAGES_FILE}
+        if n == 1 and parts[0] in single:
+            path = single[parts[0]]
             if method == "GET":
                 try:
-                    return read_json(LIBRARY_FILE)
+                    return read_json(path)
                 except (OSError, ValueError):
                     return {}
             if method == "PUT":
                 b = self.body()
                 if not isinstance(b, dict):
                     raise ApiError(HTTPStatus.BAD_REQUEST, "expected an object")
-                write_json(LIBRARY_FILE, b)
-                return None
-        if parts == ["characters"]:
-            if method == "GET":
-                try:
-                    return read_json(CHARACTERS_FILE)
-                except (OSError, ValueError):
-                    return {}
-            if method == "PUT":
-                b = self.body()
-                if not isinstance(b, dict):
-                    raise ApiError(HTTPStatus.BAD_REQUEST, "expected an object")
-                write_json(CHARACTERS_FILE, b)
+                write_json(path, b)
                 return None
         if n == 0 or parts[0] != "projects":
             raise ApiError(HTTPStatus.NOT_FOUND, "unknown endpoint")

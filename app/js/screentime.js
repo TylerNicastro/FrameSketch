@@ -839,20 +839,6 @@ export class Screentime {
   // =====================================================================
   // folder
   // =====================================================================
-  /** Projects in a folder and its folders, in the folder's order. */
-  static projectsIn(lib, folderId, projects) {
-    const byId = new Map(projects.map(p => [p.id, p]));
-    const out = [];
-    const walk = cid => {
-      for (const r of lib.order[cid] || []) {
-        const { kind, id } = L.parseRef(r);
-        if (kind === 'folder') walk(id); else if (byId.has(id)) out.push(byId.get(id));
-      }
-    };
-    walk(folderId);
-    return out;
-  }
-
   async openFolder(folderId, lib, projects) {
     await this.flush();
     this.mode = 'folder';
@@ -870,7 +856,7 @@ export class Screentime {
     const pane = $('#stStatsPane');
     pane.hidden = false;
     this.show();
-    const list = Screentime.projectsIn(lib, folderId, projects);
+    const list = L.projectsIn(lib, folderId, projects);
     $('#stSub').textContent = `· ${plural(list.length, 'project')}`;
     $('#stProgress').textContent = '';
     await this.loadCast();

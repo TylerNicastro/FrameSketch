@@ -179,3 +179,17 @@ export function flatten(tree, collapsed = new Set(), depth = 0, out = []) {
   }
   return out;
 }
+
+/** Projects in a folder and its folders, in the folder's order. */
+export function projectsIn(lib, folderId, projects) {
+  const byId = new Map(projects.map(p => [p.id, p]));
+  const out = [];
+  const walk = cid => {
+    for (const r of lib.order[cid] || []) {
+      const { kind, id } = parseRef(r);
+      if (kind === 'folder') walk(id); else if (byId.has(id)) out.push(byId.get(id));
+    }
+  };
+  walk(folderId);
+  return out;
+}
