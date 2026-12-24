@@ -3,10 +3,14 @@
 // file, "<name>.fsk". It can be shared (phone share sheet: AirDrop, Messages, Drive, Discord…),
 // downloaded, or turned into text ("FSK1:" + base64) to paste anywhere. Import accepts all of
 // these, plus the older uncompressed .framesketch.json backups.
+// A whole folder travels as one .fsk file too: its folder tree on the first line, then one project
+// per line (each like a project file), all compressed together.
 // The project's Screentime markings travel with it, along with the characters they name.
 import * as C from './characters.js';
+import { parseRef, pref, addFolder, move } from './library.js';
 
 export const FORMAT = 'framesketch-project';
+export const FOLDER_FORMAT = 'framesketch-folder';
 const TEXT_PREFIX = 'FSK1:';
 
 const canGzip = () => typeof CompressionStream !== 'undefined' && typeof DecompressionStream !== 'undefined';
@@ -62,9 +66,85 @@ export async function pack(data) {
   return canGzip() ? gzip(json) : json;
 }
 
+/**
+ * Pack a folder with all its subfolders and projects (custom order kept) into a Blob.
+ * `lib` is the home screen's library and `projects` its project summaries.
+ */
+export async function packFolder(api, lib, folderId, projects, onProgress) {
+  const byId = new Map(projects.map(p => [p.id, p]));
+  const list = [];
+  const treeOf = id => ({
+    name: lib.folders[id].name,
+    items: (lib.order[id] || []).map(r => {
+      const x = parseRef(r);
+      if (x.kind === 'folder') return treeOf(x.id);
+      return byId.get(x.id)?.saves.length ? list.push(byId.get(x.id)) - 1 : null; // the project's line
+    }).filter(x => x !== null),
+  });
+  const tree = treeOf(folderId);
+  const parts = [JSON.stringify({ format: FOLDER_FORMAT, version: 1, exported: Date.now(), count: list.length, tree })];
+  for (let i = 0; i < list.length; i++) {
+    onProgress?.(i, list.length);
+    // a Blob per project, so the browser can keep big ones out of memory
+    parts.push('\n', new Blob([JSON.stringify(await collectProject(api, list[i]))]));
+  }
+  const all = new Blob(parts);
+  return canGzip() ? new Response(all.stream().pipeThrough(new CompressionStream('gzip'))).blob() : all;
+}
+
+/** The lines of a folder file, or null if the bytes are something else. */
+function readFolder(bytes) {
+  const nl = bytes.indexOf(10);
+  if (nl < 0 || nl > 4e6) return null;
+  const dec = new TextDecoder();
+  let head;
+  try { head = JSON.parse(dec.decode(bytes.subarray(0, nl))); } catch { return null; }
+  if (head?.format !== FOLDER_FORMAT || !head.tree) return null;
+  const lines = [];
+  for (let from = nl + 1; from < bytes.length;) {
+    let to = bytes.indexOf(10, from);
+    if (to < 0) to = bytes.length;
+    lines.push(bytes.subarray(from, to));
+    from = to + 1;
+  }
+  if (lines.length !== head.count) throw new Error('The folder file is damaged or incomplete.');
+  return { ...head, project: i => checkProject(JSON.parse(dec.decode(lines[i]))) };
+}
+
+function checkProject(data) {
+  if (data?.format !== FORMAT || !Array.isArray(data.saves) || !data.saves.length) throw new Error('That is not a FrameSketch project.');
+  return data;
+}
+
+/**
+ * Store an unpacked folder: its folders go into `parent` of the library `lib`, its projects are
+ * created. Returns { lib, id, count, error }: on an error, what was imported so far is kept.
+ */
+export async function importFolder(api, data, lib, parent, onProgress) {
+  let count = 0, error = null, top = null;
+  const add = async (node, into, index) => {
+    const r = addFolder(lib, node.name || 'Imported folder', into, index);
+    lib = r.lib;
+    top ??= r.id;
+    for (const item of node.items || []) {
+      if (typeof item === 'number') {
+        onProgress?.(count, data.count);
+        const p = await importProject(api, data.project(item));
+        lib = move(lib, pref(p.id), r.id) || lib;
+        count++;
+      } else await add(item, r.id, Infinity);
+    }
+  };
+  try { await add(data.tree, parent, 0); } catch (e) { error = e; }
+  return { lib, id: top, count, error };
+}
+
 export const toText = bytes => TEXT_PREFIX + bytesToBase64(bytes);
 
-/** Read a project from a File/Blob, bytes or pasted text. Throws a friendly error if it isn't one. */
+/**
+ * Read a project (or a folder: see its `format`) from a File/Blob, bytes or pasted text.
+ * Throws a friendly error if it is neither.
+ */
 export async function unpack(input) {
   let bytes;
   if (typeof input === 'string') {
@@ -85,10 +165,11 @@ export async function unpack(input) {
     if (!canGzip()) throw new Error('This browser cannot read compressed projects. Try an up-to-date browser.');
     try { bytes = await gunzip(bytes); } catch { throw new Error('The project file is damaged or incomplete.'); }
   }
+  const folder = readFolder(bytes);
+  if (folder) return folder;
   let data;
   try { data = JSON.parse(new TextDecoder().decode(bytes)); } catch { throw new Error('That is not a FrameSketch project (or it was cut off while copying).'); }
-  if (data?.format !== FORMAT || !Array.isArray(data.saves) || !data.saves.length) throw new Error('That is not a FrameSketch project.');
-  return data;
+  return checkProject(data);
 }
 
 /** Store an unpacked project as a new project. Returns the project summary. */

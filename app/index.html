@@ -62,6 +62,8 @@
           <button id="btnDeleteProject" class="danger">Delete</button>
         </div>
         <div class="row-actions" id="folderActions" hidden>
+          <button id="btnPlayFolder" class="primary" title="Play every project in this folder one after the other, in custom order. You can draw and edit there too.">&#9654; Play</button>
+          <button id="btnExportFolder" title="Export the whole folder as one video, or as one file to open on another device">Export</button>
           <button id="btnFolderScreentime" title="Screen time and dialogue stats for every project in this folder">Screentime</button>
           <button id="btnNewCollage" title="Pick frames from the projects in this folder and put them together in one picture">+ Collage</button>
           <button id="btnRenameFolder">Rename</button>
@@ -257,6 +259,15 @@
 
   <!-- timeline + audio -->
   <footer class="bottom">
+    <!-- the folder's scenes, when a whole folder is open -->
+    <div class="scene-bar" id="sceneBar" hidden>
+      <strong id="sceneFolder"></strong>
+      <button id="btnPlayAll" title="Play the whole folder from its first scene">&#9198; Play all</button>
+      <button id="btnScenePrev" title="Previous scene (Page Up)">&#9664;</button>
+      <div class="scene-list" id="sceneList"></div>
+      <button id="btnSceneNext" title="Next scene (Page Down)">&#9654;</button>
+      <span class="muted scene-time" id="sceneInfo" title="Position in the whole folder"></span>
+    </div>
     <div class="timeline-bar">
       <strong>Frames</strong>
       <button id="btnAddFrame" title="New blank frame after current">+ Frame</button>

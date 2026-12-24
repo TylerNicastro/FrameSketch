@@ -5,6 +5,8 @@ import * as L from './library.js';
 import { Editor, newDoc } from './editor.js';
 import { Screentime } from './screentime.js';
 import * as CL from './collage.js';
+import { audioCtx } from './audio.js';
+import { scenesOf, askFolderVideo } from './folder.js';
 
 const state = { projects: [], selected: null, selFolder: null, lib: L.normalize(null, []).lib, collages: CL.normalize(null) };
 
@@ -144,8 +146,11 @@ function renderTree() {
       el('div', { class: 'grow' },
         el('div', { class: 'name', textContent: (folder ? '📁 ' : '') + node.name }),
         el('div', { class: 'meta', textContent: meta })),
-      folder ? '' : el('div', { class: 'row-actions' },
-        el('button', { class: 'primary', textContent: 'Open', onclick: e => { e.stopPropagation(); openLatest(p); } })),
+      folder
+        ? (node.count ? el('div', { class: 'row-actions' },
+          el('button', { title: 'Play every project in this folder, one after the other', textContent: '▶ Play', onclick: e => { e.stopPropagation(); select('folder', node.id); playFolder(); } })) : '')
+        : el('div', { class: 'row-actions' },
+          el('button', { class: 'primary', textContent: 'Open', onclick: e => { e.stopPropagation(); openLatest(p); } })),
     );
     li.dataset.ref = node.ref;
     li.addEventListener('click', () => select(node.kind, node.id));
@@ -160,6 +165,7 @@ function render() {
   renderTree();
   const f = state.selFolder && state.lib.folders[state.selFolder];
   $('#folderActions').hidden = !f;
+  $('#btnPlayFolder').disabled = $('#btnExportFolder').disabled = !f || !L.projectsIn(state.lib, state.selFolder, state.projects).length;
   const p = state.projects.find(x => x.id === state.selected);
   $('#projectActions').hidden = !p;
   $('#savesTitle').textContent = p ? `Saves — ${p.name}` : f ? `Folder — ${f.name}` : 'Saves';
@@ -372,6 +378,17 @@ const deleteFolder = run(async () => {
   if (cols) await setCollages(CL.removeFolder(state.collages, id));
 });
 
+/** Play (and edit) the selected folder's projects as one run, in the folder's custom order. */
+const playFolder = run(async () => {
+  const f = state.lib.folders[state.selFolder];
+  if (!f) return;
+  audioCtx(); // some browsers only allow sound that is started by the click itself
+  toast('Opening the folder…');
+  await editor.openFolder(f.name, L.projectsIn(state.lib, state.selFolder, state.projects));
+  $('#toast').hidden = true;
+  editor.play();
+});
+
 // ---------------------------------------------------------------------
 // collages (each belongs to a folder)
 async function setCollages(store) {
@@ -557,6 +574,8 @@ const openFolderScreentime = run(async () => {
 });
 $('#btnScreentime').addEventListener('click', openScreentime);
 $('#btnFolderScreentime').addEventListener('click', openFolderScreentime);
+$('#btnPlayFolder').addEventListener('click', playFolder);
+$('#btnExportFolder').addEventListener('click', () => exportFolder());
 $('#btnNewCollage').addEventListener('click', () => newCollage());
 
 $('#btnNewProject').addEventListener('click', newProject);
@@ -630,10 +649,65 @@ const exportProject = run(async () => {
   });
 });
 
+/** Export the selected folder: one video of all its scenes, or one file with all its projects. */
+const exportFolder = run(async () => {
+  const id = state.selFolder, f = state.lib.folders[id];
+  if (!f) return;
+  const list = L.projectsIn(state.lib, id, state.projects);
+  const what = await sheet({
+    title: `Export "${f.name}"`,
+    body: [
+      el('p', { textContent: `Video: all ${plural(list.length, 'project')} joined into one video, in their custom order.` }),
+      el('p', { textContent: 'Project file: the folder with its subfolders, projects, saves, drawings and audio in one .fsk file, to open on another device with Import. Collages are not included.' }),
+    ],
+    buttons: [{ label: 'Project file', value: 'file' }, { label: 'Video…', value: 'video', primary: true }],
+  });
+  if (what === 'video') {
+    const scenes = scenesOf(list);
+    if (!scenes.length) throw new Error('This folder has no saves to export.');
+    const opts = await askFolderVideo(f.name, scenes);
+    if (opts) await editor.exportFolderVideo(f.name, scenes, opts);
+  } else if (what === 'file') await exportFolderFile(id, f.name, list);
+});
+
+async function exportFolderFile(id, folderName, list) {
+  toast('Packing the folder…');
+  const blob = await T.packFolder(api, state.lib, id, list, (i, n) => toast(`Packing project ${i + 1} of ${n}…`));
+  $('#toast').hidden = true;
+  const name = T.fileName(folderName);
+  const file = new File([blob], name, { type: 'application/octet-stream' });
+  const buttons = [];
+  let canShare = false;
+  try { canShare = !!navigator.canShare?.({ files: [file] }); } catch { /* no share sheet */ }
+  if (canShare) {
+    buttons.push({ label: 'Share…', onClick: async () => {
+      try { await navigator.share({ files: [file], title: folderName }); }
+      catch (e) { if (e.name !== 'AbortError') toast('Could not share: ' + e.message, true); return false; }
+    } });
+  }
+  buttons.push({ label: 'Download file', primary: true, onClick: () => { downloadBlob(file, name); toast(`Downloaded ${name}`); } });
+  await sheet({
+    title: `Export "${folderName}"`,
+    body: [el('p', { textContent: `${plural(list.length, 'project')} in one ${mb(blob.size)} file. Open it on another device with Import: the folder comes back as it is here.` })],
+    buttons,
+  });
+}
+
+async function importFolderData(data) {
+  const { lib, id, count, error } = await T.importFolder(api, data, state.lib, currentFolder(), (i, n) => toast(`Importing project ${i + 1} of ${n}…`));
+  await setLib(lib);
+  state.selFolder = id;
+  state.selected = null;
+  await refresh();
+  if (error) throw new Error(`Only ${count} of ${plural(data.count, 'project')} could be imported: ${error.message}`);
+  toast(`Imported the folder "${data.tree.name}" with ${plural(count, 'project')}`);
+}
+
 const importData = run(async input => {
   toast('Reading the project…');
   const data = await T.unpack(input);
   toast('Importing…');
+  if (data.format === T.FOLDER_FORMAT) { await importFolderData(data); return; }
   const folder = currentFolder();
   const p = await T.importProject(api, data);
   await setLib(L.move(state.lib, L.pref(p.id), folder, 0));

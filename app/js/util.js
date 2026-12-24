@@ -160,9 +160,10 @@ export function modal({ title, message = '', fields = [], okText = 'OK', danger 
 
 /**
  * A dialog with any content and a row of buttons. Resolves with the clicked button's `value`
- * (null when cancelled). A button with `keepOpen` calls its `onClick` without closing.
+ * (null when cancelled). A button with `keepOpen` calls its `onClick` without closing. `sticky`: a click
+ * beside the dialog doesn't close it. `onOpen(close)` gets a function that closes it from outside.
  */
-export function sheet({ title, body = [], buttons = [] }) {
+export function sheet({ title, body = [], buttons = [], sticky = false, onOpen = null }) {
   return new Promise(resolve => {
     const back = el('div', { class: 'modal-back sheet-back' });
     const close = v => { back.remove(); document.removeEventListener('keydown', esc, true); resolve(v); };
@@ -174,9 +175,10 @@ export function sheet({ title, body = [], buttons = [] }) {
         onclick: async () => { if (b.onClick) { const r = await b.onClick(); if (b.keepOpen || r === false) return; } close(b.value ?? b.label); },
       })));
     back.append(el('div', { class: 'modal' }, el('h3', { textContent: title }), ...body, row));
-    back.addEventListener('click', e => { if (e.target === back) close(null); });
+    back.addEventListener('click', e => { if (e.target === back && !sticky) close(null); });
     document.addEventListener('keydown', esc, true);
     document.body.append(back);
+    onOpen?.(close);
     setTimeout(() => (back.querySelector('textarea, input') || row.lastChild).focus(), 0);
   });
 }

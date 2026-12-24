@@ -7,6 +7,7 @@ import * as A from './audio.js';
 import { TrackView, trackColor } from './tracks.js';
 import { api } from './api.js';
 import { recordVideo } from './video.js';
+import { FolderSession, askFolderVideo, encodeFolder } from './folder.js';
 
 const PALETTE = [
   '#000000', '#3b3b3b', '#7a7a7a', '#bdbdbd', '#ffffff', '#5c3a21', '#a0522d', '#e0a96d', '#f5deb3', '#ffe0bd',
@@ -49,8 +50,78 @@ export function newDoc({ width = 1280, height = 720, background = '#ffffff' } = 
   };
 }
 
+/**
+ * Everything that belongs to one open scene (a project's save) rather than to the editor. The editor
+ * reads and writes these as its own properties (`ed.frames` is `ed.sc.frames`), so switching scenes in
+ * folder mode is just swapping `ed.sc`, and each scene keeps its own undo history and layers.
+ */
+const SCENE_KEYS = [
+  'project', 'saveMeta', 'changeSeq', 'W', 'H', 'background', 'layers', 'capStyle', 'frames', 'tracks',
+  'selTrackId', 'selClipId', 'lastRasterId', 'cur', 'activeId', 'selection', 'floating', 'extraLayers', 'selCaption',
+  'undoStack', 'redoStack', 'lastRedo', 'stretchCache',
+];
+
+/** Decode a saved document into a scene the editor can show. */
+export async function parseScene(doc) {
+  const W = doc.width, H = doc.height;
+  const layers = doc.layers.map(l => ({ ...l }));
+  const saved = doc.captionStyle || {};
+  const capStyle = { ...CAPTION_STYLE, ...pick(saved, STYLE_KEYS.filter(k => k in saved)) };
+  const legacyAudio = []; // version 1 saves stored one clip per frame
+  const frames = await Promise.all(doc.frames.map(async f => {
+    const fr = { id: f.id || uid(), duration: f.duration || 1, cels: {}, cache: {} };
+    if (f.audio) legacyAudio.push({ frameId: fr.id, audio: A.deserializeAudio(f.audio) });
+    for (const l of layers) {
+      const src = f.cels?.[l.id];
+      if (l.type === 'raster') {
+        const c = makeCanvas(W, H);
+        if (src) {
+          try { ctx2d(c).drawImage(await loadImage(src), 0, 0); fr.cache[l.id] = src; } catch { /* corrupt cel */ }
+        }
+        fr.cels[l.id] = c;
+      } else {
+        // captions saved before anchors existed keep their free position
+        fr.cels[l.id] = (src || []).map(c => ({ ...CAPTION_STYLE, anchor: null, ...c }));
+      }
+    }
+    return fr;
+  }));
+
+  const frameIds = new Set(frames.map(f => f.id));
+  const tracks = (doc.tracks || []).map(t => ({
+    id: t.id || uid(), name: t.name || 'Track', muted: !!t.muted, volume: t.volume ?? 1,
+    clips: (t.clips || [])
+      .map(c => ({ id: c.id || uid(), frameId: c.frameId, offset: c.offset || 0, trim: !!c.trim, audio: A.deserializeAudio(c.audio) }))
+      .filter(c => c.audio && frameIds.has(c.frameId)),
+  }));
+  if (legacyAudio.length) {
+    const voice = newTrack('Voice');
+    // keep the old behaviour exactly: each clip stopped at the end of its frame
+    for (const { frameId, audio } of legacyAudio) if (audio) voice.clips.push({ id: uid(), frameId, offset: 0, trim: true, audio });
+    tracks.unshift(voice);
+  }
+  if (!tracks.length) tracks.push(newTrack('Voice'));
+  return {
+    W, H, background: doc.background || '#ffffff', layers, capStyle, frames, tracks,
+    selTrackId: tracks[0].id, selClipId: null, lastRasterId: null,
+    cur: 0, activeId: (layers.find(l => l.type === 'raster') || layers[0]).id,
+    selection: null, floating: null, selCaption: null,
+    extraLayers: new Set(), // extra layers selected with Ctrl/Shift+click (for copying several)
+    undoStack: [], redoStack: [], dirty: false,
+  };
+}
+
+/** Something with the editor's drawing and timing for a scene that needn't be the one on screen. */
+export const sceneView = sc => Object.assign(Object.create(Editor.prototype), { sc, measure: ctx2d(makeCanvas(1, 1)) });
+
+// what a clip's samples are called in stretchKey (shared by every scene)
+const sampleIds = new WeakMap();
+let nextSampleId = 0;
+
 export class Editor {
   constructor({ onBack }) {
+    this.sc = {};
+    this.folder = null; // the FolderSession while a whole folder is open (see folder.js)
     this.onBack = onBack;
     this.view = $('#view');
     this.overlay = $('#overlay');
@@ -90,17 +161,76 @@ export class Editor {
   // =====================================================================
   async open(project, saveMeta) {
     const save = await api.getSave(project.id, saveMeta.id);
-    this.project = project;
-    this.saveMeta = saveMeta;
-    await this.load(save.doc);
-    $('#projName').textContent = project.name;
-    $('#saveName').textContent = saveMeta.name;
+    const sc = Object.assign(await parseScene(save.doc), { project, saveMeta });
+    this.folder = null;
+    this.start(sc);
+  }
+
+  /** Open every project of a folder as one run of scenes (see folder.js). */
+  async openFolder(name, projects) {
+    const folder = new FolderSession(this, name, projects);
+    if (!folder.scenes.length) throw new Error('This folder has no projects to play.');
+    const sc = await folder.load(0);
+    this.folder = folder;
+    this.start(sc);
+    folder.renderBar(true);
+    folder.preload();
+  }
+
+  start(sc) {
+    this.clipboard = null;
+    this.touches = new Map(); // active touch points on the canvas (pinch / two-finger pan)
+    this.gesture = null;
+    this.action = null;
+    clearInterval(this.stroke?.timer);
+    this.stroke = null;
+    this.installScene(sc);
     this.setDirty(false);
     $('#home').hidden = true;
     $('#editor').hidden = false;
+    $('#sceneBar').hidden = !this.folder;
     this.renderAll();
     this.updateVideoButton();
     requestAnimationFrame(() => this.fit());
+  }
+
+  /** Make `sc` the scene being edited. */
+  installScene(sc) {
+    this.sc = sc;
+    if (!this.strokeBuf || this.view.width !== sc.W || this.view.height !== sc.H) {
+      this.view.width = sc.W;
+      this.view.height = sc.H;
+      this.strokeBuf = makeCanvas(sc.W, sc.H);
+      this.tmp = makeCanvas(sc.W, sc.H);
+    }
+    $('#projName').textContent = sc.project.name;
+    $('#saveName').textContent = sc.saveMeta.name;
+  }
+
+  /** Folder mode: leave the current scene tidy (it may be saved later) and put another in its place. */
+  switchScene(sc) {
+    const { W, H } = this;
+    if (this.quickPushed) this.quickCaptionDone();
+    this.commitFloating();
+    this.stopPreview();
+    if (this.splitMode) this.setSplitMode(false);
+    this.wave.clearSelection();
+    this.trackView.drag = null;
+    this.capEditPushed = this.gainPushed = this.clipDragPushed = false;
+    this.selection = null;
+    this.selCaption = null;
+    this.installScene(sc);
+    this.showDirty();
+    $('#frameCaption').value = this.primaryCaption()?.cap.text ?? '';
+    if (sc.W !== W || sc.H !== H) this.fit();
+  }
+
+  /** Previous / next frame; in folder mode it carries on into the neighboring scene. */
+  async step(d) {
+    const i = this.cur + d, f = this.folder;
+    if (f && (i < 0 || i >= this.frames.length) && f.has(f.at + d)) return f.go(f.at + d, d > 0 ? 0 : Infinity);
+    this.goto(i);
+    return true;
   }
 
   close() {
@@ -108,95 +238,27 @@ export class Editor {
     this.stop();
     this.stopPreview();
     if (this.mic.recording) { this.mic.cancel(); this.endRecordingUI(); }
+    this.recScene = null;
     $('#editor').hidden = true;
-    this.selection = null;
-    this.floating = null;
-    this.frames = [];
-    this.tracks = [];
-    this.undoStack = [];
-    this.redoStack = [];
+    this.folder = null;
+    // a stand-in without the drawings, so their memory is freed and nothing is left to save
+    this.sc = { ...this.sc, selection: null, floating: null, stretchCache: null, frames: [], tracks: [], undoStack: [], redoStack: [], dirty: false };
   }
 
-  async load(doc) {
-    this.W = doc.width;
-    this.H = doc.height;
-    this.background = doc.background || '#ffffff';
-    this.layers = doc.layers.map(l => ({ ...l }));
-    const saved = doc.captionStyle || {};
-    this.capStyle = { ...CAPTION_STYLE, ...pick(saved, STYLE_KEYS.filter(k => k in saved)) };
-    const legacyAudio = []; // version 1 saves stored one clip per frame
-    this.frames = await Promise.all(doc.frames.map(async f => {
-      const fr = { id: f.id || uid(), duration: f.duration || 1, cels: {}, cache: {} };
-      if (f.audio) legacyAudio.push({ frameId: fr.id, audio: A.deserializeAudio(f.audio) });
-      for (const l of this.layers) {
-        const src = f.cels?.[l.id];
-        if (l.type === 'raster') {
-          const c = makeCanvas(this.W, this.H);
-          if (src) {
-            try { ctx2d(c).drawImage(await loadImage(src), 0, 0); fr.cache[l.id] = src; } catch { /* corrupt cel */ }
-          }
-          fr.cels[l.id] = c;
-        } else {
-          // captions saved before anchors existed keep their free position
-          fr.cels[l.id] = (src || []).map(c => ({ ...CAPTION_STYLE, anchor: null, ...c }));
-        }
-      }
-      return fr;
-    }));
-
-    const frameIds = new Set(this.frames.map(f => f.id));
-    this.tracks = (doc.tracks || []).map(t => ({
-      id: t.id || uid(), name: t.name || 'Track', muted: !!t.muted, volume: t.volume ?? 1,
-      clips: (t.clips || [])
-        .map(c => ({ id: c.id || uid(), frameId: c.frameId, offset: c.offset || 0, trim: !!c.trim, audio: A.deserializeAudio(c.audio) }))
-        .filter(c => c.audio && frameIds.has(c.frameId)),
-    }));
-    if (legacyAudio.length) {
-      const voice = newTrack('Voice');
-      // keep the old behaviour exactly: each clip stopped at the end of its frame
-      for (const { frameId, audio } of legacyAudio) if (audio) voice.clips.push({ id: uid(), frameId, offset: 0, trim: true, audio });
-      this.tracks.unshift(voice);
-    }
-    if (!this.tracks.length) this.tracks.push(newTrack('Voice'));
-    this.selTrackId = this.tracks[0].id;
-    this.selClipId = null;
-    this.lastRasterId = null;
-
-    this.cur = 0;
-    this.activeId = (this.layers.find(l => l.type === 'raster') || this.layers[0]).id;
-    this.selection = null;
-    this.floating = null;
-    this.clipboard = null;
-    this.extraLayers = new Set(); // extra layers selected with Ctrl/Shift+click (for copying several)
-    this.touches = new Map(); // active touch points on the canvas (pinch / two-finger pan)
-    this.gesture = null;
-    this.selCaption = null;
-    this.undoStack = [];
-    this.redoStack = [];
-    this.action = null;
-    clearInterval(this.stroke?.timer);
-    this.stroke = null;
-
-    this.view.width = this.W;
-    this.view.height = this.H;
-    this.strokeBuf = makeCanvas(this.W, this.H);
-    this.tmp = makeCanvas(this.W, this.H);
-  }
-
-  serialize() {
-    this.commitFloating();
+  serialize(sc = this.sc) {
+    if (sc === this.sc) this.commitFloating(); // other scenes put theirs down when they were left
     return {
       version: 2,
-      width: this.W, height: this.H, background: this.background,
-      captionStyle: pick(this.capStyle, STYLE_KEYS),
-      tracks: this.tracks.map(t => ({
+      width: sc.W, height: sc.H, background: sc.background,
+      captionStyle: pick(sc.capStyle, STYLE_KEYS),
+      tracks: sc.tracks.map(t => ({
         id: t.id, name: t.name, muted: t.muted, volume: t.volume,
-        clips: t.clips.filter(c => this.frameById(c.frameId)).map(c => ({ id: c.id, frameId: c.frameId, offset: c.offset, trim: c.trim, audio: A.serializeAudio(c.audio) })),
+        clips: t.clips.filter(c => sc.frames.some(f => f.id === c.frameId)).map(c => ({ id: c.id, frameId: c.frameId, offset: c.offset, trim: c.trim, audio: A.serializeAudio(c.audio) })),
       })),
-      layers: this.layers.map(({ id, name, type, visible, opacity }) => ({ id, name, type, visible, opacity })),
-      frames: this.frames.map(f => {
+      layers: sc.layers.map(({ id, name, type, visible, opacity }) => ({ id, name, type, visible, opacity })),
+      frames: sc.frames.map(f => {
         const cels = {};
-        for (const l of this.layers) {
+        for (const l of sc.layers) {
           if (l.type === 'raster') {
             if (!f.cache[l.id]) f.cache[l.id] = f.cels[l.id].toDataURL('image/png');
             cels[l.id] = f.cache[l.id];
@@ -209,24 +271,40 @@ export class Editor {
     };
   }
 
-  async save({ quiet = false } = {}) {
-    if (this.saving || !this.project) return;
+  /** Save the scene on screen and, in folder mode, every other scene with changes. One save runs at a time. */
+  save(opts) {
+    return (this.saveChain = (this.saveChain || Promise.resolve()).then(() => this.saveNow(opts)));
+  }
+
+  async saveNow({ quiet = false } = {}) {
+    if (!this.project || !this.frames.length) return;
+    const list = new Set(this.dirtyScenes);
+    if (!quiet) list.add(this.sc);
+    if (!list.size) return;
     this.saving = true;
-    const seq = this.changeSeq;
     this.showSaveState('saving');
     try {
-      const meta = await api.writeSave(this.project.id, this.saveMeta.id, this.serialize());
-      this.saveMeta = meta;
-      // only clean if nothing changed while the save was being written
-      if (this.changeSeq === seq) this.setDirty(false);
-      else this.scheduleAutoSave();
+      for (const sc of list) {
+        const seq = sc.changeSeq;
+        sc.saving = true;
+        try {
+          sc.saveMeta = await api.writeSave(sc.project.id, sc.saveMeta.id, this.serialize(sc));
+          // only clean if nothing changed while the save was being written
+          if (sc.changeSeq === seq) sc.dirty = false;
+        } finally {
+          sc.saving = false;
+        }
+      }
+      if (this.dirty) this.scheduleAutoSave();
       this.showSaveState(this.dirty ? 'unsaved' : 'saved');
-      if (!quiet) toast('Saved');
+      if (!quiet) toast(list.size > 1 ? `Saved ${list.size} scenes` : 'Saved');
     } catch (e) {
       this.showSaveState('unsaved');
       toast('Save failed: ' + e.message, true);
     } finally {
       this.saving = false;
+      this.showDirty();
+      this.folder?.evict();
     }
   }
 
@@ -258,25 +336,39 @@ export class Editor {
   }
 
   async saveAs() {
-    const proj = await api.getProject(this.project.id).catch(() => null);
+    const sc = this.sc;
+    const proj = await api.getProject(sc.project.id).catch(() => null);
     const n = (proj?.saves?.length || 0) + 1;
     const name = await promptModal('Save as new', 'Name for the new save', `Save ${n}`);
     if (!name) return;
     try {
-      this.saveMeta = await api.createSave(this.project.id, name, this.serialize());
+      sc.saveMeta = await api.createSave(sc.project.id, name, this.serialize(sc));
       $('#saveName').textContent = this.saveMeta.name;
-      this.setDirty(false);
+      sc.dirty = false;
+      this.showDirty();
       toast(`Saved as "${name}"`);
     } catch (e) {
       toast('Save failed: ' + e.message, true);
     }
   }
 
+  /** Open scenes with unsaved changes (more than one only in folder mode). */
+  get dirtyScenes() {
+    return (this.folder ? this.folder.scenes.map(s => s.sc) : [this.sc]).filter(sc => sc?.dirty);
+  }
+  get dirty() { return this.dirtyScenes.length > 0; }
+
   setDirty(v) {
     if (v) { this.changeSeq = (this.changeSeq || 0) + 1; this.scheduleAutoSave(); }
     if (v && !this.dirty) this.showSaveState('unsaved');
-    this.dirty = v;
-    $('#dirtyMark').hidden = !v;
+    const was = this.sc.dirty;
+    this.sc.dirty = v;
+    if (was !== v || !v) this.showDirty();
+  }
+
+  showDirty() {
+    $('#dirtyMark').hidden = !this.dirty;
+    this.folder?.renderBar();
   }
 
   /** Mark a cel as changed: invalidates its saved PNG, sets dirty, refreshes its thumbnail. */
@@ -2170,6 +2262,7 @@ export class Editor {
     });
     const total = this.frames.reduce((s, f) => s + f.duration, 0);
     $('#totalTime').textContent = `${this.frames.length} frame${this.frames.length > 1 ? 's' : ''} · ${total.toFixed(2)}s total`;
+    this.folder?.renderBar();
   }
 
   drawThumb(c, f) {
@@ -2227,6 +2320,7 @@ export class Editor {
     this.renderCaptionPanel();
     this.refreshQuickCaption();
     this.updateLayerThumbs();
+    this.folder?.showTime();
     this.render();
   }
 
@@ -2319,14 +2413,21 @@ export class Editor {
     this.stop();
     this.stopPreview();
     this.commitFloating();
+    if (this.folder) {
+      const scenes = this.folder.scenes, name = this.folder.name;
+      const opts = await askFolderVideo(name, scenes, { withScene: true });
+      if (!opts || !this.folder) return;
+      if (!opts.scene) { await this.exportFolderVideo(name, scenes, opts, download); return; }
+    }
     const job = (this.videoJob = { cancelled: false });
     const label = btn.textContent;
     btn.classList.add('recording');
     let verb = 'Encoding';
     let res;
-    const t0 = performance.now();
+    const t0 = performance.now(), title = this.project?.name;
     try {
-      res = await recordVideo(this, {
+      const view = sceneView(this.sc); // stays on this scene even if another one is opened meanwhile
+      res = await recordVideo([{ width: this.W, height: this.H, frames: this.frames.length, duration: this.timing().total, load: () => view }], {
         signal: job,
         onFallback: () => {
           verb = 'Recording';
@@ -2342,8 +2443,25 @@ export class Editor {
       btn.textContent = label;
     }
     if (!res) { if (job.cancelled) toast('Video export cancelled'); return; }
+    await this.deliverVideo(res, title, download, performance.now() - t0);
+  }
+
+  /** Encode a folder's scenes into one video; also used from the home screen, without opening them. */
+  async exportFolderVideo(name, scenes, opts, download = false) {
+    const t0 = performance.now();
+    let res;
+    try {
+      res = await encodeFolder(scenes, opts);
+    } catch (e) {
+      toast('Video export failed: ' + e.message, true);
+    }
+    if (res) await this.deliverVideo(res, name, download, performance.now() - t0);
+  }
+
+  /** Hand a finished video over: the clipboard, the share sheet or a download, whichever works here. */
+  async deliverVideo(res, title, download, ms) {
     const stamp = new Date().toISOString().slice(0, 19).replace(/[T:]/g, '-');
-    const name = `${(this.project?.name || 'FrameSketch').replace(/[\\/:*?"<>|]+/g, '_').slice(0, 60)} ${stamp}.${res.ext}`;
+    const name = `${(title || 'FrameSketch').replace(/[\\/:*?"<>|]+/g, '_').slice(0, 60)} ${stamp}.${res.ext}`;
     const mb = (res.blob.size / 1048576).toFixed(1);
     const big = res.blob.size > 10 * 1048576 ? ` It is over 10 MB, which Discord may refuse without Nitro.` : '';
     const saveFile = () => {
@@ -2352,7 +2470,7 @@ export class Editor {
       setTimeout(() => URL.revokeObjectURL(a.href), 5000);
     };
     if (download) { saveFile(); toast(`Saved ${name} (${mb} MB).${big}`); return; }
-    const took = ((performance.now() - t0) / 1000).toFixed(1);
+    const took = (ms / 1000).toFixed(1);
     if (api.copyFile) {
       // local server: put the file on the OS clipboard
       try {
@@ -2527,17 +2645,33 @@ export class Editor {
     const token = this.playToken = (this.playToken || 0) + 1; // a newer play() / stop() cancels this one
     this.playRate = this.speed();
     // At other speeds, play a pitch-corrected mix of all tracks (so voices don't sound sped up)
-    this.stretchBuf = null;
     if (this.playRate !== 1 && this.tracks.some(t => !t.muted && t.clips.length)) {
       if (this.stretchCache?.key !== this.stretchKey(this.playRate)) {
         toast(`Preparing audio at ${Math.round(this.playRate * 100)}%…`);
         await new Promise(r => setTimeout(r, 30)); // let the message show
         if (!this.playing || token !== this.playToken) return;
       }
-      this.stretchBuf = this.stretchedBuffer(this.playRate);
     }
-    const { starts } = this.timing();
     const first = this.cur;
+    this.startPass(this.timing().starts.get(this.frames[first].id));
+    this.cur = first;
+    this.selCaption = null;
+    this.renderCaptionPanel();
+    this.markActiveCard();
+    this.render();
+
+    this.runPlayback();
+    this.folder?.preload();
+  }
+
+  /**
+   * Start the scene's audio from timeline second `t0`, at audio-clock time `at` (null = right away):
+   * a gain per track, and the pitch-corrected mix when playing at another speed.
+   */
+  startPass(t0, at = null) {
+    const c = A.audioCtx();
+    for (const g of this.trackGains?.values() || []) g.disconnect();
+    this.stretchBuf = this.playRate !== 1 && this.tracks.some(t => !t.muted && t.clips.length) ? this.stretchedBuffer(this.playRate) : null;
     this.playSources = new Set();
     this.trackGains = new Map();
     for (const t of this.tracks) {
@@ -2546,13 +2680,13 @@ export class Editor {
       g.connect(c.destination);
       this.trackGains.set(t.id, g);
     }
-    this.schedulePass(starts.get(this.frames[first].id), c.currentTime + 0.05);
-    this.cur = first;
-    this.selCaption = null;
-    this.renderCaptionPanel();
-    this.markActiveCard();
-    this.render();
+    this.schedulePass(t0, at ?? c.currentTime + 0.05);
+  }
 
+  /** Follow the audio clock, showing the frame that is due, until the end (or the next scene). */
+  runPlayback() {
+    const c = A.audioCtx();
+    cancelAnimationFrame(this.playRaf);
     const tick = () => {
       if (!this.playing) return;
       const total = this.timing().total;
@@ -2560,8 +2694,13 @@ export class Editor {
       const rate = this.playRate;
       let t = p.t0 + (c.currentTime - p.at) * rate;
       if (t >= total) {
-        if (!$('#chkLoop').checked) { this.stop(); return; }
         const at = p.at + (total - p.t0) / rate;
+        if (this.folder && this.folder.nextIndex() !== this.folder.at) {
+          // an open dialog may be about this scene: stop here instead of moving on
+          if (isModalOpen() || !this.folder.playNext(at)) this.stop();
+          return;
+        }
+        if (!$('#chkLoop').checked) { this.stop(); return; }
         this.schedulePass(0, at);
         t = Math.max(0, c.currentTime - at) * rate;
       }
@@ -2574,6 +2713,7 @@ export class Editor {
       }
       this.trackView.playhead = Math.max(t, 0);
       this.trackView.draw();
+      this.folder?.showTime(Math.max(t, 0));
       this.playRaf = requestAnimationFrame(tick);
     };
     tick();
@@ -2587,8 +2727,7 @@ export class Editor {
 
   /** What the stretched mix depends on: clips, their placement and gain, mutes, volumes, frame times. */
   stretchKey(rate) {
-    this.sampleIds ||= new WeakMap();
-    const sid = a => { if (!this.sampleIds.has(a.samples)) this.sampleIds.set(a.samples, (this.nextSampleId = (this.nextSampleId || 0) + 1)); return this.sampleIds.get(a.samples); };
+    const sid = a => { if (!sampleIds.has(a.samples)) sampleIds.set(a.samples, ++nextSampleId); return sampleIds.get(a.samples); };
     return [rate, this.frames.map(f => f.id + ':' + f.duration).join(','),
       ...this.tracks.map(t => [t.muted, t.volume, ...t.clips.map(c => [c.frameId, c.offset, c.trim, c.audio.gain, sid(c.audio)].join(':'))].join('/'))].join('|');
   }
@@ -2902,6 +3041,8 @@ export class Editor {
       this.endRecordingUI();
       try {
         const clip = await this.mic.stop();
+        // the folder may have played on into another scene: the take belongs where it was started
+        if (this.folder && this.recScene && this.recScene !== this.sc) { this.stop(); await this.folder.goTo(this.recScene); }
         const f = this.frameById(fid);
         if (f && clip && clip.samples.length) {
           const i = this.frames.indexOf(f);
@@ -2913,6 +3054,7 @@ export class Editor {
       } catch (e) {
         toast('Could not process recording: ' + e.message, true);
       }
+      this.recScene = null;
       this.refreshAudio();
       return;
     }
@@ -2923,6 +3065,7 @@ export class Editor {
       toast('Microphone unavailable: ' + (e.message || e.name), true);
       return;
     }
+    this.recScene = this.sc;
     this.recFrameId = this.frame.id;
     this.recTrackId = this.selTrackId;
     btn.classList.add('recording');
@@ -3098,8 +3241,13 @@ export class Editor {
     // quick bar (phones)
     on('#qbUndo', 'click', () => this.undo());
     on('#qbRedo', 'click', () => this.redo());
-    on('#qbPrev', 'click', () => this.goto(this.cur - 1));
-    on('#qbNext', 'click', () => this.goto(this.cur + 1));
+    on('#qbPrev', 'click', () => this.step(-1));
+    on('#qbNext', 'click', () => this.step(1));
+    // folder mode
+    on('#btnPlayAll', 'click', () => this.folder?.playAll());
+    on('#btnScenePrev', 'click', () => this.folder?.go(this.folder.at - 1));
+    on('#btnSceneNext', 'click', () => this.folder?.go(this.folder.at + 1));
+    on('#chkLoop', 'change', () => this.folder?.preload());
     on('#qbSize', 'input', e => this.setSize(Math.round(1 + (e.target.value / 100) ** 2 * 299)));
     on('#qbColor', 'click', () => $('#btnPanels').click());
     on('#btnShortcuts', 'click', () => this.showShortcuts());
@@ -3192,16 +3340,16 @@ export class Editor {
     on('#frameCaption', 'focus', () => { const p = this.primaryCaption(); if (p) this.selectCaption(p.layer.id, p.cap.id); });
     on('#frameCaption', 'input', e => this.quickCaptionInput(e.target.value));
     on('#frameCaption', 'blur', () => this.quickCaptionDone());
-    on('#frameCaption', 'keydown', e => {
+    on('#frameCaption', 'keydown', async e => {
       if (e.key !== 'Enter') return;
       e.preventDefault();
       this.quickCaptionDone();
-      const i = this.cur + (e.shiftKey ? -1 : 1);
-      if (i < 0 || i >= this.frames.length) { e.target.blur(); return; }
-      this.goto(i);
+      const inp = e.target, d = e.shiftKey ? -1 : 1, i = this.cur + d;
+      if ((i < 0 || i >= this.frames.length) && !this.folder?.has(this.folder.at + d)) { inp.blur(); return; }
+      if (!await this.step(d)) return;
       const p = this.primaryCaption();
-      e.target.value = p?.cap.text ?? '';
-      e.target.select();
+      inp.value = p?.cap.text ?? '';
+      inp.select();
       if (p) this.selectCaption(p.layer.id, p.cap.id);
     });
 
@@ -3342,12 +3490,14 @@ export class Editor {
       case 'Enter': this.commitFloating(); break;
       case '?': this.showShortcuts(); break;
       case 's': case 'S': if (this.audioFocus || this.splitMode) this.splitAtCursor(); break;
-      case 'ArrowLeft': e.preventDefault(); canNudge ? this.nudge(-nudge, 0) : this.goto(this.cur - 1); break;
-      case 'ArrowRight': e.preventDefault(); canNudge ? this.nudge(nudge, 0) : this.goto(this.cur + 1); break;
+      case 'ArrowLeft': e.preventDefault(); canNudge ? this.nudge(-nudge, 0) : this.step(-1); break;
+      case 'ArrowRight': e.preventDefault(); canNudge ? this.nudge(nudge, 0) : this.step(1); break;
       case 'ArrowUp': if (canNudge) { e.preventDefault(); this.nudge(0, -nudge); } break;
       case 'ArrowDown': if (canNudge) { e.preventDefault(); this.nudge(0, nudge); } break;
-      case ',': this.goto(this.cur - 1); break;
-      case '.': this.goto(this.cur + 1); break;
+      case ',': this.step(-1); break;
+      case '.': this.step(1); break;
+      case 'PageUp': if (this.folder) { e.preventDefault(); this.folder.go(this.folder.at - 1); } break;
+      case 'PageDown': if (this.folder) { e.preventDefault(); this.folder.go(this.folder.at + 1); } break;
       case 'r': this.toggleRecord(); break;
       case 'h': this.spaceHeld = !this.spaceHeld; toast(this.spaceHeld ? 'Hand (pan) mode on — press H to turn off' : 'Hand mode off'); break;
     }
@@ -3365,8 +3515,9 @@ export class Editor {
   syncQuickBar() {
     if (!this.frames?.length) return;
     $('#qbFrame').textContent = `${this.cur + 1}/${this.frames.length}`;
-    $('#qbPrev').disabled = this.cur === 0;
-    $('#qbNext').disabled = this.cur === this.frames.length - 1;
+    const f = this.folder;
+    $('#qbPrev').disabled = this.cur === 0 && !f?.has(f.at - 1);
+    $('#qbNext').disabled = this.cur === this.frames.length - 1 && !f?.has(f.at + 1);
     $('#qbColor').style.background = this.color;
     const sized = PAINT_TOOLS.includes(this.tool);
     $('#qbSizeWrap').hidden = !sized;
@@ -3383,7 +3534,7 @@ export class Editor {
       ['Ctrl+A / Ctrl+D', 'Select all / deselect'], ['Ctrl+C / X / V', 'Copy / cut / paste'],
       ['Ctrl+Shift+C', 'Copy everything visible'], ['Shift+H / Shift+V', 'Flip horizontally / vertically'], ['Shift+R', 'Rotate 90° clockwise'],
       ['Enter', 'Drop moved pixels'], ['Delete', 'Clear selection, caption or clip'],
-      ['← → or , .', 'Previous / next frame'], ['Space', 'Play / stop'], ['H', 'Hand (pan) mode'],
+      ['← → or , .', 'Previous / next frame'], ['Space', 'Play / stop'], ['PgUp / PgDn', 'Previous / next scene (whole folder)'], ['H', 'Hand (pan) mode'],
       ['Ctrl+wheel', 'Zoom'], ['R', 'Record'], ['S', 'Split audio clip'], ['?', 'This list'],
       ['Touch', 'One finger draws · two fingers pinch / pan · two-finger tap undoes · three-finger tap redoes'],
     ];
@@ -3396,6 +3547,9 @@ export class Editor {
 
   /** Fingers draw unless a pen has been used (then fingers only pan and zoom). Saved per device. */
   get fingerDraws() { return $('#fingerDrawInput').checked; }
+}
+for (const k of SCENE_KEYS) {
+  Object.defineProperty(Editor.prototype, k, { get() { return this.sc[k]; }, set(v) { this.sc[k] = v; }, configurable: true });
 }
 
 const isAudioFile = f => f.type.startsWith('audio/') || /\.(mp3|wav|ogg|oga|m4a|aac|flac|opus|webm)$/i.test(f.name);
@@ -3438,7 +3592,7 @@ function sigMatches(sig, bmp) {
 let painter = null;
 /** Something with the editor's caption drawing, for a document of the given size. */
 function captionPainter(W, H) {
-  painter ||= Object.assign(Object.create(Editor.prototype), { measure: ctx2d(makeCanvas(1, 1)) });
+  painter ||= sceneView({});
   painter.W = W;
   painter.H = H;
   return painter;

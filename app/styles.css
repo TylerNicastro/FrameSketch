@@ -194,6 +194,21 @@ body.dragging-rows, body.dragging-rows * { cursor: grabbing !important; user-sel
 
 /* ---------- bottom ---------- */
 .bottom { background: var(--panel); border-top: 1px solid var(--line); }
+/* the scenes of an open folder */
+.scene-bar { display: flex; align-items: center; gap: 6px; padding: 6px 10px; border-bottom: 1px solid var(--line); }
+.scene-bar[hidden] { display: none; }
+.scene-bar > * { flex: none; }
+.scene-bar > button { padding: 3px 9px; }
+#sceneFolder { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.scene-bar .scene-list { flex: 1; min-width: 0; display: flex; gap: 4px; overflow-x: auto; scrollbar-width: thin; }
+.scene-chip { flex: none; display: flex; align-items: center; gap: 6px; padding: 3px 9px; font-size: 12px; }
+.scene-chip .sc-name { max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.scene-chip .sc-len { color: var(--muted); font-variant-numeric: tabular-nums; }
+.scene-chip.active { background: var(--accent-2); border-color: var(--accent); }
+.scene-chip.active .sc-len { color: inherit; }
+.scene-chip.loading { opacity: .6; }
+.scene-chip.unsaved .sc-name::after { content: ' •'; color: #f0b429; }
+.scene-time { font-variant-numeric: tabular-nums; }
 .timeline-bar, .audio-controls {
   display: flex; align-items: center; gap: 6px; padding: 6px 10px; flex-wrap: wrap;
 }
@@ -316,6 +331,8 @@ button, label, .item-list li, .layer-list li, .frame-card { touch-action: manipu
   .topbar > * { flex: none; }
   .doc-title { max-width: 140px; padding: 0 4px; }
   .timeline-bar > *, .audio-controls > * { flex: none; }
+  .scene-bar { padding: 4px 8px; }
+  #sceneFolder { display: none; }
 
   /* tools as a row above the canvas */
   .workspace { flex-direction: column; }

@@ -1,7 +1,8 @@
 // Video export, with all audio tracks.
 // Fast path (WebCodecs): each drawing is encoded once and held for its duration, the audio is
 // mixed offline, and the result is written as an MP4 by mp4.js. This takes seconds, not the
-// scene's length. Fallback: play the scene into a canvas and record it in real time (MediaRecorder).
+// scene's length. Several scenes (a folder) are joined into one video, loaded one at a time so
+// their drawings don't all sit in memory. Fallback: play the scene into a canvas and record it in real time (MediaRecorder).
 
 import { makeCanvas, clamp } from './util.js';
 import * as A from './audio.js';
@@ -20,19 +21,22 @@ const TYPES = [
 export const videoSupported = () => typeof MediaRecorder !== 'undefined' && !!HTMLCanvasElement.prototype.captureStream;
 
 /**
- * Make a video of the editor's scene. Returns { blob, ext, type, fast } (null if cancelled).
- * `onProgress(seconds, total)` reports progress; `signal.cancelled = true` stops early.
+ * Make one video of `parts`, played one after the other. Returns { blob, ext, type, fast } (null if
+ * cancelled). A part is { width, height, frames, duration, load, name? }: the numbers are what is known
+ * up front, and `load()` gives the scene itself (see sceneView in editor.js).
+ * `onProgress(seconds, total, part)` reports progress; `signal.cancelled = true` stops early.
  */
-export async function recordVideo(ed, opts = {}) {
+export async function recordVideo(parts, opts = {}) {
   let fast = null;
   try {
-    fast = await encodeFast(ed, opts);
+    fast = await encodeFast(parts, opts);
   } catch (e) {
+    if (e.unreadable) throw e; // a scene that can't be opened won't open for the fallback either
     console.warn('Fast video export unavailable, recording in real time instead:', e);
   }
   if (fast || opts.signal?.cancelled) return fast && { ...fast, fast: true };
   opts.onFallback?.();
-  const slow = await recordRealtime(ed, opts);
+  const slow = await recordRealtime(parts, opts);
   return slow && { ...slow, fast: false };
 }
 
@@ -51,9 +55,34 @@ async function pickConfig(list, base, Enc) {
 const copyBytes = d => new Uint8Array(ArrayBuffer.isView(d) ? d.buffer.slice(d.byteOffset, d.byteOffset + d.byteLength) : d.slice(0));
 const tick = () => new Promise(r => setTimeout(r, 0));
 
-/** Mix every unmuted track to a stereo AudioBuffer, faster than real time. */
-async function mixAudio(ed, timing, rate) {
-  const len = Math.max(1, Math.ceil(timing.total * rate));
+async function loadPart(part) {
+  try {
+    return await part.load();
+  } catch (e) {
+    throw Object.assign(new Error(`${part.name ? `"${part.name}" could not be opened: ` : ''}${e.message}`), { unreadable: true });
+  }
+}
+
+/** Video size: the largest scene's, long edge at most 1920 and both sides even (H.264 needs that). */
+function outputSize(parts) {
+  const big = parts.reduce((a, b) => (b.width * b.height > a.width * a.height ? b : a));
+  const k = Math.min(1, 1920 / Math.max(big.width, big.height));
+  return [Math.max(2, Math.round(big.width * k / 2) * 2), Math.max(2, Math.round(big.height * k / 2) * 2)];
+}
+
+/** Draw a finished frame onto the video canvas; a scene of another shape is centered on black. */
+function drawFitted(g, w, h, src) {
+  const k = Math.min(w / src.width, h / src.height);
+  let dw = src.width * k, dh = src.height * k;
+  if (w - dw < 3) dw = w; // only rounded to even sides
+  if (h - dh < 3) dh = h;
+  g.fillStyle = '#000';
+  g.fillRect(0, 0, w, h);
+  g.drawImage(src, (w - dw) / 2, (h - dh) / 2, dw, dh);
+}
+
+/** Mix every unmuted track to a stereo AudioBuffer of `len` samples, faster than real time. */
+async function mixAudio(ed, timing, rate, len) {
   const oc = new OfflineAudioContext(2, len, rate);
   for (const t of ed.tracks) {
     if (t.muted) continue;
@@ -76,26 +105,20 @@ async function mixAudio(ed, timing, rate) {
   return oc.startRendering();
 }
 
-async function encodeFast(ed, { onProgress, signal = {}, targetBytes = 9e6 } = {}) {
+async function encodeFast(parts, { onProgress, signal = {}, targetBytes = 9e6, bitrate = 0 } = {}) {
   if (typeof VideoEncoder === 'undefined' || typeof AudioEncoder === 'undefined') throw new Error('no WebCodecs');
-  const k = Math.min(1, 1920 / Math.max(ed.W, ed.H));
-  const w = Math.max(2, Math.round(ed.W * k / 2) * 2), h = Math.max(2, Math.round(ed.H * k / 2) * 2);
-  const timing = ed.timing();
-  const total = timing.total;
-  if (!(total > 0)) throw new Error('empty scene');
+  const [w, h] = outputSize(parts);
+  const expected = parts.reduce((t, p) => t + p.duration, 0);
+  if (!(expected > 0)) throw new Error('empty scene');
 
   // Each drawing is encoded once (a keyframe), repeated every <= 0.5 s so players can seek.
   const STEP = 0.5;
-  const shots = [];
-  ed.frames.forEach((f, i) => {
-    const n = Math.max(1, Math.ceil(f.duration / STEP - 1e-9));
-    for (let j = 0; j < n; j++) shots.push({ i, t: timing.starts.get(f.id) + (f.duration * j) / n, key: j === 0 });
-  });
+  const shotCount = parts.reduce((n, p) => n + Math.max(p.frames, p.duration / STEP), 0);
 
   const rate = 48000, audioBps = 128000;
-  const videoBps = Math.round(clamp((targetBytes * 8) / total - audioBps, 300000, 12000000));
+  const videoBps = bitrate || Math.round(clamp((targetBytes * 8) / expected - audioBps, 300000, 12000000));
   const vconf = await pickConfig(H264, {
-    width: w, height: h, bitrate: videoBps, framerate: Math.max(1, shots.length / total),
+    width: w, height: h, bitrate: videoBps, framerate: Math.max(1, shotCount / expected),
     avc: { format: 'avc' }, latencyMode: 'quality',
   }, VideoEncoder);
   if (!vconf) throw new Error('no H.264 encoder');
@@ -104,9 +127,8 @@ async function encodeFast(ed, { onProgress, signal = {}, targetBytes = 9e6 } = {
   if (opus) aconf = await pickConfig(['opus'], { sampleRate: rate, numberOfChannels: 2, bitrate: audioBps }, AudioEncoder);
   if (!aconf) throw new Error('no AAC / Opus encoder');
 
-  // ---- video ----
-  const vSamples = [];
-  let avcC = null, vErr = null;
+  const vSamples = [], aSamples = [];
+  let avcC = null, aDesc = null, err = null;
   const ve = new VideoEncoder({
     output: (chunk, meta) => {
       if (meta?.decoderConfig?.description && !avcC) avcC = copyBytes(meta.decoderConfig.description);
@@ -114,43 +136,8 @@ async function encodeFast(ed, { onProgress, signal = {}, targetBytes = 9e6 } = {
       chunk.copyTo(data);
       vSamples.push({ data, key: chunk.type === 'key', ts: chunk.timestamp });
     },
-    error: e => { vErr = e; },
+    error: e => { err ||= e; },
   });
-  ve.configure(vconf);
-  const canvas = makeCanvas(w, h);
-  const g = canvas.getContext('2d');
-  const frameCanvas = makeCanvas(ed.W, ed.H);
-  const fg = frameCanvas.getContext('2d');
-  let shown = -1;
-  for (let n = 0; n < shots.length; n++) {
-    if (signal.cancelled) { ve.close(); return null; }
-    if (vErr) throw vErr;
-    const s = shots[n];
-    if (s.i !== shown) {
-      fg.clearRect(0, 0, ed.W, ed.H);
-      ed.composite(fg, ed.frames[s.i]);
-      g.clearRect(0, 0, w, h);
-      g.drawImage(frameCanvas, 0, 0, w, h);
-      shown = s.i;
-    }
-    const next = n + 1 < shots.length ? shots[n + 1].t : total;
-    const vf = new VideoFrame(canvas, { timestamp: Math.round(s.t * 1e6), duration: Math.round((next - s.t) * 1e6) });
-    ve.encode(vf, { keyFrame: s.key || n === 0 });
-    vf.close();
-    while (ve.encodeQueueSize > 8) await new Promise(r => setTimeout(r, 1)); // keep memory bounded
-    if (n % 5 === 0) { onProgress?.(s.t * 0.8, total); await tick(); }
-  }
-  await ve.flush();
-  ve.close();
-  if (vErr) throw vErr;
-  if (!avcC || !vSamples.length) throw new Error('video encoder gave no output');
-
-  // ---- audio ----
-  onProgress?.(total * 0.85, total);
-  const mixed = await mixAudio(ed, timing, rate);
-  if (signal.cancelled) return null;
-  const aSamples = [];
-  let aDesc = null, aErr = null;
   const ae = new AudioEncoder({
     output: (chunk, meta) => {
       if (meta?.decoderConfig?.description && !aDesc) aDesc = copyBytes(meta.decoderConfig.description);
@@ -158,25 +145,77 @@ async function encodeFast(ed, { onProgress, signal = {}, targetBytes = 9e6 } = {
       chunk.copyTo(data);
       aSamples.push({ data, dur: chunk.duration });
     },
-    error: e => { aErr = e; },
+    error: e => { err ||= e; },
   });
-  ae.configure(aconf);
-  const L = mixed.getChannelData(0), R = mixed.getChannelData(1);
-  const BLOCK = 4800;
-  for (let i = 0; i < L.length; i += BLOCK) {
-    const n = Math.min(BLOCK, L.length - i);
-    const data = new Float32Array(n * 2);
-    data.set(L.subarray(i, i + n), 0);
-    data.set(R.subarray(i, i + n), n);
-    const ad = new AudioData({ format: 'f32-planar', sampleRate: rate, numberOfFrames: n, numberOfChannels: 2, timestamp: Math.round((i / rate) * 1e6), data });
-    ae.encode(ad);
-    ad.close();
+  let total = 0; // seconds of video so far
+  try {
+    ve.configure(vconf);
+    ae.configure(aconf);
+    const canvas = makeCanvas(w, h);
+    const g = canvas.getContext('2d');
+    for (let pi = 0; pi < parts.length; pi++) {
+      onProgress?.(total, expected, pi);
+      const ed = await loadPart(parts[pi]);
+      if (signal.cancelled) return null;
+      const timing = ed.timing();
+      const base = total, end = base + timing.total;
+      const shots = [];
+      ed.frames.forEach((f, i) => {
+        const n = Math.max(1, Math.ceil(f.duration / STEP - 1e-9));
+        for (let j = 0; j < n; j++) shots.push({ i, t: base + timing.starts.get(f.id) + (f.duration * j) / n, key: j === 0 });
+      });
+
+      // ---- video ----
+      const frameCanvas = makeCanvas(ed.W, ed.H);
+      const fg = frameCanvas.getContext('2d');
+      let shown = -1;
+      for (let n = 0; n < shots.length; n++) {
+        if (signal.cancelled) return null;
+        if (err) throw err;
+        const s = shots[n];
+        if (s.i !== shown) {
+          fg.clearRect(0, 0, ed.W, ed.H);
+          ed.composite(fg, ed.frames[s.i]);
+          drawFitted(g, w, h, frameCanvas);
+          shown = s.i;
+        }
+        const next = n + 1 < shots.length ? shots[n + 1].t : end;
+        const vf = new VideoFrame(canvas, { timestamp: Math.round(s.t * 1e6), duration: Math.round((next - s.t) * 1e6) });
+        ve.encode(vf, { keyFrame: s.key });
+        vf.close();
+        while (ve.encodeQueueSize > 8 && !err) await new Promise(r => setTimeout(r, 1)); // keep memory bounded
+        if (n % 5 === 0) { onProgress?.(s.t, expected, pi); await tick(); }
+      }
+
+      // ---- audio (positions in whole samples from the start of the video, so scenes can't drift) ----
+      const from = Math.round(base * rate), len = Math.max(1, Math.round(end * rate) - from);
+      const mixed = await mixAudio(ed, timing, rate, len);
+      const L = mixed.getChannelData(0), R = mixed.getChannelData(1);
+      const BLOCK = 4800;
+      for (let i = 0; i < len; i += BLOCK) {
+        if (signal.cancelled) return null;
+        if (err) throw err;
+        const n = Math.min(BLOCK, len - i);
+        const data = new Float32Array(n * 2);
+        data.set(L.subarray(i, i + n), 0);
+        data.set(R.subarray(i, i + n), n);
+        const ad = new AudioData({ format: 'f32-planar', sampleRate: rate, numberOfFrames: n, numberOfChannels: 2, timestamp: Math.round(((from + i) / rate) * 1e6), data });
+        ae.encode(ad);
+        ad.close();
+        while (ae.encodeQueueSize > 50 && !err) await new Promise(r => setTimeout(r, 1));
+      }
+      total = end;
+    }
+    await ve.flush();
+    await ae.flush();
+    if (err) throw err;
+  } finally {
+    for (const enc of [ve, ae]) if (enc.state !== 'closed') enc.close();
   }
-  await ae.flush();
-  ae.close();
-  if (aErr) throw aErr;
+  if (signal.cancelled) return null;
+  if (!avcC || !vSamples.length) throw new Error('video encoder gave no output');
   if (!opus && !aDesc) aDesc = aacConfig(rate, 2);
-  onProgress?.(total, total);
+  onProgress?.(total, total, parts.length - 1);
 
   // ---- mux ----
   const durMs = Math.round(total * 1000);
@@ -199,20 +238,53 @@ function aacConfig(rate, channels) {
   return Uint8Array.of((2 << 3) | (idx >> 1), ((idx & 1) << 7) | (channels << 3));
 }
 
-/** Real-time fallback: play the scene into a canvas and record it with MediaRecorder. */
-async function recordRealtime(ed, { onProgress, signal = {}, targetBytes = 9e6 } = {}) {
+/** Real-time fallback: play the scenes into a canvas and record it with MediaRecorder. */
+async function recordRealtime(parts, { onProgress, signal = {}, targetBytes = 9e6, bitrate = 0 } = {}) {
   if (!videoSupported()) throw new Error('This browser cannot record video (try Chrome or Edge).');
   const type = TYPES.find(t => MediaRecorder.isTypeSupported(t));
   if (!type) throw new Error('This browser cannot record video.');
 
-  // size: keep the long edge at most 1920 and both sides even (H.264 needs that)
-  const k = Math.min(1, 1920 / Math.max(ed.W, ed.H));
-  const w = Math.max(2, Math.round(ed.W * k / 2) * 2), h = Math.max(2, Math.round(ed.H * k / 2) * 2);
+  const [w, h] = outputSize(parts);
   const out = makeCanvas(w, h);
   const og = out.getContext('2d');
+  og.fillRect(0, 0, w, h);
+  const expected = parts.reduce((t, p) => t + p.duration, 0);
+
+  // audio goes into a stream destination (silent on the speakers)
+  const ac = A.audioCtx();
+  await ac.resume?.();
+  const dest = ac.createMediaStreamDestination();
+  const stream = new MediaStream([...out.captureStream(30).getVideoTracks(), ...dest.stream.getAudioTracks()]);
+  // aim below Discord's 10 MB upload limit unless told otherwise
+  const vbps = bitrate || Math.round(clamp((targetBytes * 8) / Math.max(expected, 0.5) - 128000, 250000, 8000000));
+  const rec = new MediaRecorder(stream, { mimeType: type, videoBitsPerSecond: vbps, audioBitsPerSecond: 128000 });
+  const chunks = [];
+  rec.ondataavailable = e => e.data.size && chunks.push(e.data);
+  const stopped = new Promise(r => (rec.onstop = r));
+
+  try {
+    let before = 0; // seconds of finished scenes
+    for (let pi = 0; pi < parts.length && !signal.cancelled; pi++) {
+      if (rec.state === 'recording') rec.pause(); // the wait for the next scene stays out of the video
+      onProgress?.(before, expected, pi);
+      const ed = await loadPart(parts[pi]);
+      if (signal.cancelled) break;
+      const last = pi === parts.length - 1;
+      before += await recordPart(ed, { ac, dest, og, w, h, rec, signal, tail: last ? 0.1 : 0, lead: pi ? 0.03 : 0.15, onTime: t => onProgress?.(before + t, expected, pi) });
+    }
+  } finally {
+    if (rec.state !== 'inactive') { rec.stop(); await stopped; }
+    stream.getTracks().forEach(tr => tr.stop());
+  }
+  if (signal.cancelled) return null;
+  const blob = new Blob(chunks, { type: type.split(';')[0] });
+  return { blob, type: blob.type, ext: blob.type === 'video/mp4' ? 'mp4' : 'webm' };
+}
+
+/** Play one scene into the recorder, starting or resuming it. Returns the scene's length. */
+async function recordPart(ed, { ac, dest, og, w, h, rec, signal, lead, tail, onTime }) {
   const frameCanvas = makeCanvas(ed.W, ed.H);
   const fg = frameCanvas.getContext('2d');
-
   const timing = ed.timing();
   const total = timing.total;
   const starts = ed.frames.map(f => timing.starts.get(f.id));
@@ -224,34 +296,19 @@ async function recordRealtime(ed, { onProgress, signal = {}, targetBytes = 9e6 }
       ed.composite(fg, ed.frames[i]);
       shown = i;
     }
-    og.drawImage(frameCanvas, 0, 0, w, h);
+    drawFitted(og, w, h, frameCanvas);
   };
   paint(0);
+  if (rec.state === 'paused') rec.resume(); else rec.start(250);
 
-  // audio: every unmuted track into a stream destination (silent on the speakers)
-  const ac = A.audioCtx();
-  await ac.resume?.();
-  const dest = ac.createMediaStreamDestination();
+  const at = ac.currentTime + lead;
   const gains = [], sources = [];
   for (const t of ed.tracks) {
     if (t.muted) continue;
     const g = ac.createGain();
     g.gain.value = t.volume;
     g.connect(dest);
-    gains.push({ t, g });
-  }
-
-  const stream = new MediaStream([...out.captureStream(30).getVideoTracks(), ...dest.stream.getAudioTracks()]);
-  // aim below Discord's 10 MB upload limit
-  const vbps = Math.round(clamp((targetBytes * 8) / Math.max(total, 0.5) - 128000, 250000, 8000000));
-  const rec = new MediaRecorder(stream, { mimeType: type, videoBitsPerSecond: vbps, audioBitsPerSecond: 128000 });
-  const chunks = [];
-  rec.ondataavailable = e => e.data.size && chunks.push(e.data);
-  const stopped = new Promise(r => (rec.onstop = r));
-  rec.start(250);
-
-  const at = ac.currentTime + 0.15;
-  for (const { t, g } of gains) {
+    gains.push(g);
     for (const s of ed.trackSpans(t, timing)) {
       const src = A.scheduleClip(s.clip.audio, at + s.start, 0, s.end - s.start, g);
       if (src) sources.push(src);
@@ -262,18 +319,12 @@ async function recordRealtime(ed, { onProgress, signal = {}, targetBytes = 9e6 }
   await new Promise(resolve => {
     const timer = setInterval(() => {
       const t = ac.currentTime - at;
-      if (signal.cancelled || t >= total + 0.1) { clearInterval(timer); resolve(); return; }
+      if (signal.cancelled || t >= total + tail) { clearInterval(timer); resolve(); return; }
       paint(indexAt(clamp(t, 0, Math.max(0, total - 1e-6))));
-      onProgress?.(clamp(t, 0, total), total);
+      onTime(clamp(t, 0, total));
     }, 1000 / 30);
   });
-
-  rec.stop();
-  await stopped;
   for (const s of sources) { try { s.stop(); } catch { /* already ended */ } }
-  for (const { g } of gains) g.disconnect();
-  stream.getTracks().forEach(tr => tr.stop());
-  if (signal.cancelled) return null;
-  const blob = new Blob(chunks, { type: type.split(';')[0] });
-  return { blob, type: blob.type, ext: blob.type === 'video/mp4' ? 'mp4' : 'webm' };
+  for (const g of gains) g.disconnect();
+  return total;
 }

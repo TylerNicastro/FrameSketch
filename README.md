@@ -19,6 +19,8 @@ packs every save, drawing and audio clip into one compressed `.fsk` file, which 
 - **Download file**, or
 - **Copy as text** and paste it into a note, chat or email (best for small projects).
 
+A whole folder can be exported the same way (see *Playing a whole folder*).
+
 On the other device press **Import…** and choose the file or paste the text. You can also drop a
 file onto the home screen or paste project text there. Older `.framesketch.json` backups still import.
 
@@ -72,6 +74,23 @@ or *Length* (the latest save's running time); the button next to it reverses the
 oldest first, shortest first…). With any sort but custom order, folders stay on top; a folder's
 date is its newest project and its length the total of its projects. Arranging by drag switches
 back to custom order. The sort is remembered per device; the folders are stored with the projects.
+
+**Playing a whole folder** – select a folder and press **▶ Play**. Its projects (each one a scene,
+subfolders included) play one after the other in the folder's *custom order*, whatever sort the list
+shows. It is the normal editor with every drawing, caption, frame and audio tool: stop anywhere and
+edit the scene you're in. The strip above the frames lists the scenes. Click one to go to it (while
+playing, it plays on from there), or use Page Up / Page Down; stepping past a scene's last frame
+opens the next one. **⏮ Play all** starts over from the first scene, and *Loop* repeats the whole
+folder. Each project's latest save is played and edited, and *Save* and auto-save store every scene
+you changed. Each scene has its own undo history, which is dropped once a saved scene is more than
+one scene away (only nearby scenes are kept in memory).
+
+**Exporting a whole folder** – press **Export** on the folder. *Video* joins all its scenes into one
+video with their audio, in custom order; pick the best quality or a small file for Discord. Scenes
+of another canvas size are fitted into the largest one's. *Project file* packs the folder, its
+subfolders and every project into one `.fsk` file, and **Import…** brings it back as a folder (its
+collages aren't included). With a folder open, the video button in the editor asks whether to export
+this scene or the whole folder.
 
 **Drawing**
 - Layers: add, delete, reorder, rename (double-click), hide, opacity, duplicate, merge down.
@@ -190,7 +209,7 @@ project's latest save). Deleting a folder deletes its collages.
 | Ctrl+C / X / V | Copy / cut / paste (incl. system clipboard) | Enter | Commit a move |
 | Ctrl+wheel | Zoom | Middle-drag or H | Pan |
 | Shift+H / Shift+V | Flip selection (or layer) horizontally / vertically | S | Split audio clip |
-| Shift+R | Rotate selection (or layer) 90° clockwise | | |
+| Shift+R | Rotate selection (or layer) 90° clockwise | PgUp / PgDn | Previous / next scene (whole folder) |
 
 ## Storage & git
 
@@ -214,6 +233,7 @@ app/js/screenstats.js Screentime's counting (no page code)
 app/js/characters.js Screentime's character list (shared by all projects, with folders)
 app/js/collage.js Collages: picking a folder's frames, the collage screen, the stored list
 app/js/collagelayout.js Collage layouts (no page code)
+app/js/folder.js Playing, editing and exporting a whole folder as one run of scenes
 app/js/editor.js Drawing, layers, frames, captions, playback
 app/js/audio.js  Mic recording, audio import, WAV encode/decode, playback, waveform editor
 app/js/tracks.js Multi-track audio view
